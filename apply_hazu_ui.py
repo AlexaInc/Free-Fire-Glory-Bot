@@ -29,6 +29,7 @@ HAZU_LOGO_SVG = (
 def build_head_style() -> str:
     return (
         '<link rel="icon" href="/assets/favicon.ico">\n'
+        '<link rel="stylesheet" href="/assets/fontawesome/css/all.min.css">\n'
         "<style id=\"hazu-theme\">\n" + THEME + "\n</style>\n"
     )
 
@@ -60,10 +61,20 @@ def replace_logos(html: str) -> str:
         r'</span>(?=\s*(?:</(?:div|strong)>|<))',
         re.S,
     )
+    # the topbar wrapper carries a leftover "K." sibling -> rebuild the whole tile
+    html = re.sub(
+        r'<div class="tb-brand">.*?</div>',
+        '<div class="tb-brand"><span class="hook-wordmark" role="img" aria-label="HAZU BOT"><b>HAZU</b></span>'
+        '<small class="tb-sub">Bot Control</small></div>',
+        html, count=1, flags=re.S,
+    )
     html, n = pattern.subn(HAZU_WORDMARK, html)
     # leftover decorative svgs (if the wrapper structure differed)
     html = re.sub(r'<svg[^>]*class="hook-infinity".*?</svg>', "", html, flags=re.S)
     html = re.sub(r'<svg[^>]*class="hook-underline".*?</svg>', "", html, flags=re.S)
+    # stray "K." fragment left behind by the old monogram
+    html = re.sub(r'<span aria-hidden="true">K\.</span></span>', "</span>", html)
+    html = re.sub(r'<span aria-hidden="true">K\.</span>', "", html)
     return html
 
 

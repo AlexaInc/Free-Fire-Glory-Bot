@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HAZU — Panel</title>
-<link rel="icon" type="image/svg+xml" href="/assets/hazu-favicon.svg">
+<link rel="icon" href="/assets/favicon.ico">
+<link rel="stylesheet" href="/assets/fontawesome/css/all.min.css">
 <style id="hazu-theme">
 /* ==========================================================================
    HAZU BOT — CONTROL PANEL THEME
@@ -1480,6 +1481,206 @@ i[class*="fa-spin"]>svg{animation:hzSpin 1s linear infinite}
   line-height:1.25;font-size:11.5px}
 .gc-bot-tile{padding:10px 11px}
 
+/* ==========================================================================
+   LAYOUT FIXES — long text / long numbers no longer break out of their boxes
+   ========================================================================== */
+
+/* 1. nothing may create a horizontal scrollbar */
+html,body{max-width:100%;overflow-x:hidden}
+
+/* 2. every flex/grid child may shrink below its content width */
+.card,.card-head,.gc-head,.gc-strip,.gc-kpi-cell,.gc-bot-tile,.gc-bot-top,.gc-bot-btm,
+.ch-top,.ch-left,.ch-right-stats,.ch-rstat,.ch-bot-metrics,.ch-actions,
+.clan-map-grid,.map-clan-box,.map-grp-node,.map-groups-col,
+.dtl-kpi,.dtl-bot,.dtl-bot-top,.dtl-bot-l,.squad-bot-row,.row,.tx-row,
+.gcc-kpi,.gcc-head,.gcc-bar-row,.gcc-title,.adm-log-row,
+.modal,.notice-modal,.jxe-pop-card,.launch-modal-box,.field,.info{
+  min-width:0!important;
+}
+
+/* 3. long words / names / IDs wrap instead of pushing the layout */
+.ch-title,.ch-subid,.ch-slogan,.map-clan-box .nm,.gc-bot-tile .bn,
+.dtl-bot-name,.dtl-bot-sub,.squad-bot-name,.squad-bot-meta,
+.notice-title,.notice-msg,.info,.msg,.gc-feed-line span,.adm-log-row,
+.row,.user-name,.profile-tag,.gc-sq-id,.gc-subdot{
+  overflow-wrap:anywhere!important;
+  word-break:break-word!important;
+  hyphens:auto;
+  max-width:100%;
+}
+
+/* 4. big numbers in KPI boxes must never overflow their cell */
+.gc-kpi-cell .v,.dtl-kpi .val,.stat-box .val,.ch-big-glory .val,
+.ch-rstat .v,.gcc-kpi .v,.gcc-bar-row .num,.acc-stats .v,.tx-amt{
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  max-width:100%;
+  font-variant-numeric:tabular-nums;
+  font-size:clamp(12px,1.15vw,15.5px);
+}
+.ch-big-glory .val{font-size:clamp(17px,2.1vw,26px)!important}
+.stat-box .val{font-size:clamp(16px,1.6vw,21px)!important}
+
+/* 5. clan group map: collapse to a vertical stack on narrow screens */
+.clan-map-grid{grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr)!important}
+@media(max-width:860px){
+  .clan-map-grid{grid-template-columns:minmax(0,1fr)!important;gap:8px}
+  .clan-map-grid>.map-svg{display:none!important}
+  .map-groups-col{flex-direction:row!important;flex-wrap:wrap;gap:8px}
+  .map-groups-col>.map-grp-node{flex:1 1 160px;min-width:0}
+  .map-grp-node{grid-template-columns:1fr!important;row-gap:3px}
+  .map-grp-node .gid,.map-grp-node .vw{text-align:left!important}
+}
+
+/* 6. guild card header stacks cleanly on phones */
+@media(max-width:640px){
+  .ch-top{flex-direction:column;align-items:flex-start}
+  .ch-right-stats{width:100%;display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .gc-head{flex-direction:column;align-items:flex-start;gap:8px}
+  .gc-strip{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .ch-actions{width:100%}
+  .ch-sync-btn{flex:1 1 auto;justify-content:center}
+}
+
+/* 7. modals: header + rows must wrap, and the body must scroll not clip */
+.modal-head{flex-wrap:wrap}
+.dtl-bot-top{flex-wrap:wrap;row-gap:4px}
+.dtl-bot-st{white-space:nowrap}
+.modal,.notice-modal,.jxe-pop-card,.launch-modal-box{overflow-y:auto!important;overflow-x:hidden}
+
+/* 8. top nav: horizontal scroll instead of pushing into the credits pill */
+.topbar{flex-wrap:wrap}
+.nav{min-width:0;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
+.nav::-webkit-scrollbar{display:none}
+@media(max-width:520px){
+  .topbar .tb-right{width:100%;order:3;margin-left:0}
+  .topbar .tb-pill{flex:1 1 auto;justify-content:center}
+}
+
+/* 9. glory chart labels never overlap the bars */
+.gcc-bar-row{grid-template-columns:minmax(56px,74px) minmax(0,1fr) minmax(44px,64px)!important}
+.gcc-bar-row .lbl{white-space:normal;line-height:1.2;font-size:9.5px}
+
+/* 10. bot tiles: fixed ratio, no escaped nicknames */
+.gc-bots-row{grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr))!important}
+.gc-bot-tile{overflow:hidden}
+.gc-bot-top .bn{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
+/* 11. tables / lists inside admin */
+.adm-log-row{word-break:break-word}
+.row{flex-wrap:wrap}
+
+/* ==========================================================================
+   LAUNCH FORM — match mode + player environment
+   ========================================================================== */
+.hz-env-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  margin:2px 0 13px;padding:10px 12px;
+  border-radius:var(--hz-r-sm);
+  background:var(--hz-bg-soft);border:1px solid var(--hz-line);
+}
+.hz-env-label{display:inline-flex;align-items:center;gap:8px;font-size:11px;font-weight:700;
+  letter-spacing:.1em;text-transform:uppercase;color:var(--hz-muted)}
+.hz-env-label i{color:var(--hz-accent);font-size:11px}
+.hz-env-toggle{
+  display:inline-flex;gap:3px;padding:3px;border-radius:99px;
+  background:var(--hz-surface-2);border:1px solid var(--hz-line-2);
+}
+.hz-env-btn{
+  height:28px;padding:0 14px;border:0;border-radius:99px;cursor:pointer;
+  background:transparent;color:var(--hz-dim);
+  font-family:inherit;font-size:11.5px;font-weight:700;
+  transition:background .16s ease,color .16s ease,box-shadow .16s ease;
+}
+.hz-env-btn:hover{color:var(--hz-text)}
+.hz-env-btn.active{
+  color:#fff;background:linear-gradient(140deg,var(--hz-accent),var(--hz-accent-2));
+  box-shadow:0 8px 18px -12px rgba(108,123,255,1);
+}
+@media(max-width:560px){
+  .hz-env-toggle{width:100%}
+  .hz-env-btn{flex:1;padding:0 8px}
+}
+
+/* mode / env chips shown on the squad card + details */
+.ch-pill.mode{background:var(--hz-accent-soft);border-color:rgba(108,123,255,.34);color:#c3c9ff}
+.ch-pill.env{background:var(--hz-surface-3);border-color:var(--hz-line-2);color:var(--hz-dim)}
+.ch-pill.env.emu{background:var(--hz-amber-soft);border-color:rgba(251,191,36,.32);color:var(--hz-amber)}
+
+/* icon sizing: FA glyphs must not collapse the button labels */
+.gc-pill-btn i,.sq-mini-btn i,.nav-btn i,.btn i,.card-ic i,.ch-pill i,.gc-kpi i{
+  font-family:"Font Awesome 6 Free"!important;
+  font-weight:900;font-size:11px;line-height:1;width:auto;min-width:11px;
+  display:inline-block;text-align:center;flex:0 0 auto;margin-right:6px;
+}
+.card-ic i{font-size:13px;margin-right:0}
+.gc-pill-btn,.sq-mini-btn{display:inline-flex;align-items:center;gap:0;white-space:nowrap}
+.gc-pill-btn span,.sq-mini-btn span{white-space:nowrap}
+
+/* progress-chart bar labels: one line, never stacked */
+.gcc-bar-row .lbl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.gcc-bar-row{grid-template-columns:88px minmax(0,1fr) 56px!important}
+.gcc-bars .num{white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:640px){
+  .gcc-bar-row{grid-template-columns:70px minmax(0,1fr) 48px!important;gap:8px!important}
+}
+
+/* guild-card sub line: separators need spacing even when the container is tight */
+.ch-subid{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.ch-subid > span{white-space:nowrap}
+.ch-actions{margin-top:9px;display:flex;flex-wrap:wrap;gap:8px}
+.ch-actions .ch-sync-btn{margin:0}
+
+/* details modal: KPI cells must never crush the guild name into a 1-word-per-line column */
+.dtl-kpis{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))!important}
+.dtl-kpi{min-width:0;overflow:hidden}
+.dtl-kpi .k{white-space:normal;overflow-wrap:anywhere}
+.dtl-kpi .v,.dtl-kpi .s{overflow-wrap:anywhere;min-width:0}
+.dtl-kpi .s{white-space:normal}
+.dtl-kpi:first-child{grid-column:span 2}
+@media(max-width:520px){
+  .dtl-kpi:first-child{grid-column:span 1}
+  .dtl-kpis{grid-template-columns:1fr 1fr!important}
+}
+/* mode + env rows in the details modal */
+.dtl-kpi .v .hz-mode-badge{
+  display:inline-block;font-size:11px;font-weight:800;letter-spacing:.06em;
+  padding:2px 8px;border-radius:99px;margin-right:6px;
+  background:var(--hz-accent-soft);border:1px solid rgba(108,123,255,.34);color:#c3c9ff;
+}
+.dtl-kpi .v .hz-env-badge{
+  display:inline-block;font-size:11px;font-weight:800;letter-spacing:.06em;
+  padding:2px 8px;border-radius:99px;
+  background:var(--hz-surface-3);border:1px solid var(--hz-line-2);color:var(--hz-dim);
+}
+.dtl-kpi .v .hz-env-badge.emu{background:var(--hz-amber-soft);border-color:rgba(251,191,36,.32);color:var(--hz-amber)}
+
+/* last layout nit: keep the two utility buttons on one row on phones */
+@media(max-width:520px){
+  .ch-actions{flex-wrap:nowrap}
+  .ch-actions .ch-sync-btn{flex:1 1 0;min-width:0;justify-content:center;padding:8px 6px;font-size:11px}
+  .dtl-kpi .v{font-size:13.5px}
+}
+
+/* ==========================================================================
+   PER-SQUAD MODE SWITCH (queued, applies from the next match)
+   ========================================================================== */
+.hz-mode-switch{
+  cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+  font-family:inherit;transition:background .15s ease,border-color .15s ease,color .15s ease;
+}
+.hz-mode-switch:hover{
+  background:rgba(108,123,255,.24);border-color:rgba(108,123,255,.55);color:#e2e5ff;
+}
+.hz-mode-switch i{font-size:9px;opacity:.8;margin:0}
+.hz-mode-switch:active{transform:translateY(1px)}
+.ch-pill.pending{
+  background:var(--hz-amber-soft);border-color:rgba(251,191,36,.34);color:var(--hz-amber);
+  font-weight:800;letter-spacing:.04em;
+}
+.ch-pill.pending i{font-size:8px;margin:0 2px}
+
 </style>
 </head>
 <body class="neo-dashboard">
@@ -1489,8 +1690,7 @@ i[class*="fa-spin"]>svg{animation:hzSpin 1s linear infinite}
 <div class="topbar">
     <div class="tb-left">
         
-        <div class="tb-logo">HZ</div>
-        <div class="tb-brand"><span class="hook-wordmark" role="img" aria-label="HAZU BOT"><b>HAZU BOT</b></span><small>Control Panel</small></div>
+        <div class="tb-brand"><span class="hook-wordmark" role="img" aria-label="HAZU BOT"><b>HAZU</b></span><small class="tb-sub">Bot Control</small></div>
     </div>
     <div class="tb-right">
         <div class="tb-pill"><i class="fa-solid fa-coins"></i><span id="credits-value">0</span> credits</div>
@@ -1527,7 +1727,16 @@ i[class*="fa-spin"]>svg{animation:hzSpin 1s linear infinite}
         <div class="card">
             <div class="card-head"><div class="card-ic"><i class="fa-solid fa-bolt"></i></div><div class="card-title">Launch New Guild</div></div>
             <div class="launch-steps" aria-label="Guild launch steps"><div class="launch-step current"><span>01</span><b>Guild details</b></div><i class="step-line"></i><div class="launch-step"><span>02</span><b>Bot setup</b></div><i class="step-line"></i><div class="launch-step"><span>03</span><b>Launch</b></div></div>
-            <div class="launch-caption"><i class="fa-solid fa-sparkles"></i><span>Choose your region, enter the clan ID, then set your bot count.</span></div>
+            <div class="launch-caption"><i class="fa-solid fa-sparkles"></i><span>Pick a region, match mode and player environment, enter the clan ID, then set your bot count.</span></div>
+
+            <div class="hz-env-row">
+                <div class="hz-env-label"><i class="fa-solid fa-mobile-screen"></i><span>Player environment</span></div>
+                <div class="hz-env-toggle" id="g-env-toggle" role="tablist" aria-label="Player environment">
+                    <button type="button" class="hz-env-btn active" data-env="mobile" role="tab" aria-selected="true">Mobile</button>
+                    <button type="button" class="hz-env-btn" data-env="tablet" role="tab" aria-selected="false">Tablet</button>
+                    <button type="button" class="hz-env-btn" data-env="emulator" role="tab" aria-selected="false">Emulator</button>
+                </div>
+            </div>
 
             <div class="form-grid-3">
                 <div class="field"><label><i class="fa-solid fa-earth-asia"></i>Region</label>
@@ -1542,6 +1751,11 @@ i[class*="fa-spin"]>svg{animation:hzSpin 1s linear infinite}
                         <option value="BR">BR - Brazil</option>
                         <option value="NA">NA - North America</option>
                         <option value="SG">SG - Singapore</option>
+                    </select></div>
+                <div class="field"><label><i class="fa-solid fa-crosshairs"></i>Match Mode</label>
+                    <select id="g-mode">
+                        <option value="BR_RANKED" selected>BR Ranked</option>
+                        <option value="CS_RANKED">CS Ranked</option>
                     </select></div>
                 <div class="field"><label><i class="fa-solid fa-users"></i>Clan ID</label>
                     <input id="g-clan" type="text" placeholder="Enter guild ID (e.g. 3101807266)" inputmode="numeric"></div>
@@ -1751,6 +1965,59 @@ const clanNameRetryAt = new Map();
 
 function esc(s){return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 function escAttr(s){return esc(s);}
+
+/* ---- HAZU: match mode + player environment ---- */
+function queueSquadMode(groupId, btn){
+    const isCs = String((btn && btn.innerText) || "").toLowerCase().indexOf("cs") >= 0;
+    const next = isCs ? "BR_RANKED" : "CS_RANKED";
+    const label = next === "CS_RANKED" ? "CS Ranked" : "BR Ranked";
+    if (typeof toast === "function") toast(`Queued ${label} for squad #${groupId} — applies from the next match`, "info");
+    fetch("/api/team/action", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({group_id: groupId, action: "set_mode", mode: next})
+    }).then(r => r.json()).then(r => {
+        if (!r || !r.ok) { if (typeof toast === "function") toast((r && r.error) || "Mode switch failed", "error"); return; }
+        if (typeof loadBots === "function") loadBots();
+        else if (typeof refreshAll === "function") refreshAll();
+    }).catch(()=>{ if (typeof toast === "function") toast("Mode switch failed", "error"); });
+}
+
+function _hzGetMode(){
+    const el = document.getElementById("g-mode");
+    const v = el ? String(el.value || "").toUpperCase() : "BR_RANKED";
+    return (v === "CS_RANKED") ? "CS_RANKED" : "BR_RANKED";
+}
+function _hzGetEnv(){
+    const btn = document.querySelector("#g-env-toggle .hz-env-btn.active");
+    return btn ? btn.dataset.env : "mobile";
+}
+function _hzSetEnv(env){
+    document.querySelectorAll("#g-env-toggle .hz-env-btn").forEach(b=>{
+        const on = b.dataset.env === env;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    try{ localStorage.setItem("hazu_env", env); }catch(_){}
+}
+function _hzRestoreChoices(){
+    try{
+        const m = localStorage.getItem("hazu_mode");
+        const el = document.getElementById("g-mode");
+        if (m && el) el.value = (m === "CS_RANKED") ? "CS_RANKED" : "BR_RANKED";
+        const e = localStorage.getItem("hazu_env");
+        if (e) _hzSetEnv(e);
+    }catch(_){}
+}
+document.addEventListener("click", (ev)=>{
+    const b = ev.target.closest("#g-env-toggle .hz-env-btn");
+    if (b) _hzSetEnv(b.dataset.env);
+    const modeSel = ev.target.closest("#g-mode");
+    if (modeSel){ try{ localStorage.setItem("hazu_mode", _hzGetMode()); }catch(_){} }
+});
+document.addEventListener("change", (ev)=>{
+    if (ev.target.id === "g-mode"){ try{ localStorage.setItem("hazu_mode", _hzGetMode()); }catch(_){} }
+});
+window.addEventListener("load", _hzRestoreChoices);
 
 function toast(msg, type="info"){
     const w = document.getElementById("toast-wrap");
@@ -2215,7 +2482,7 @@ function renderClanBundleParts(cid, clanTeams, accs, logs, statsData){
             <div class="ch-pill"><i class="fa-solid fa-star"></i>${activeMatchesSum > 0 ? `${activeMatchesSum} LIVE MATCHES` : `${clanTeams.length} SQUAD${clanTeams.length > 1 ? "S" : ""}`}</div>
             <div class="ch-top">
                 <div class="ch-left">
-                    <div class="ch-avatar"><img src="../assets/hazu-emblem.svg" alt=""><span class="lv">LV.${lv}</span></div>
+                    <div class="ch-avatar"><img src="../assets/guild-emblem.png?v=3" alt=""><span class="lv">LV.${lv}</span></div>
                     <div style="min-width:0">
                         <div class="ch-title">${esc(clanName)}</div>
                         ${slogan ? `<div class="ch-slogan">"${esc(slogan)}"</div>` : ""}
@@ -2398,6 +2665,8 @@ function renderGuildCard(team, accs, logs, statsData){
             <div class="gc-head-l">
                 <span class="gc-sq-id">Squad #${esc(groupId)}</span>
                 <span class="gc-subdot"><b>${esc(region)}</b>·<span>${totalBots} bots</span></span>
+                <button type="button" class="ch-pill mode hz-mode-switch" title="Switch this squad's match mode — the change is queued and applied at the next match" onclick="queueSquadMode('${sqKey}', this)">${esc(team.mode_label || (team.mode === "CS_RANKED" ? "CS Ranked" : "BR Ranked"))}${(team.mode_state && team.mode_state.pending) ? `<i class="fa-solid fa-clock"></i>` : `<i class="fa-solid fa-repeat"></i>`}</button>${(team.mode_state && team.mode_state.pending) ? `<span class="ch-pill pending" title="Queued mode">${esc(team.mode_state.pending_label || team.mode_state.pending)} <i class="fa-solid fa-arrow-right"></i> next match</span>` : ""}
+                <span class="ch-pill env ${String(team.env || "mobile") === "emulator" ? "emu" : ""}">${esc(team.env_label || ({mobile:"Mobile",tablet:"Tablet",emulator:"Emulator"}[String(team.env || "mobile")]) || "Mobile")}</span>
             </div>
             <div>${runningBadge}</div>
         </div>
@@ -2630,6 +2899,11 @@ function showGuildDetails(groupId){
                 <div class="s">ID ${esc(clanId)} · ${esc(team.region || "BD")} · #${esc(gid)}</div>
             </div>
             <div class="dtl-kpi">
+                <div class="k">Match Mode / Env</div>
+                <div class="v"><span class="hz-mode-badge">${team.mode === "CS_RANKED" ? "CS RANKED" : "BR RANKED"}</span><span class="hz-env-badge ${String(team.env || "mobile") === "emulator" ? "emu" : ""}">${String(team.env || "mobile").toUpperCase()}</span></div>
+                <div class="s">Sent with every create-team + join packet</div>
+            </div>
+            <div class="dtl-kpi">
                 <div class="k">4-Bot Glory (Real)</div>
                 <div class="v gold">${Number(team.group_glory || 0).toLocaleString()} G</div>
                 <div class="s">${Number(team.group_glory_gained || 0) > 0 ? `+${Number(team.group_glory_gained).toLocaleString()} session` : `${Number(team.guild_members_matched||0)}/${bots.length||4} in guild`}</div>
@@ -2833,7 +3107,7 @@ async function launchGroup(){
     try{
         const r = await fetch("/api/user/start_guild", {
             method:"POST", headers:{"Content-Type":"application/json"},
-            body: JSON.stringify({guild_id: clan, count, region})
+            body: JSON.stringify({guild_id: clan, count, region, mode: _hzGetMode(), env: _hzGetEnv()})
         });
         const d = await r.json();
         if(!d.ok){

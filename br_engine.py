@@ -124,6 +124,59 @@ MAX_CONSECUTIVE_PARSE_FAILURES = 5
 NON_MATCH_RECONNECT_DELAY = 0.1
 BR_MODE_ID = 1
 BR_MAP_ID = 1
+
+# ---------------------------------------------------------------
+# HAZU MATCH MODE / PLAYER ENV (mirrors app.py MATCH_MODES / PLAYER_ENVS)
+# ---------------------------------------------------------------
+MATCH_MODES = {
+    'BR_RANKED': {'mode_id': 1, 'match_mode': 1, 'cs_flag': 0, 'label': 'BR Ranked'},
+    'CS_RANKED': {'mode_id': 1, 'match_mode': 2, 'cs_flag': 1, 'label': 'CS Ranked'},
+}
+DEFAULT_MODE = 'BR_RANKED'
+
+EMULATOR_PROFILE = {
+    'brand': 'Google',
+    'model': 'Google sdk_gphone64_x86_64',
+    'gpu_renderer': 'Android Emulator OpenGL ES Translator (Google SwiftShader)',
+    'gpu_version': 'OpenGL ES 3.0 (4.5.0)',
+    'system_software': 'Android OS 12 / API-31 (SP1A.210812.016)',
+    'processor_details': 'AMD Ryzen 5 5600X 6-Core Processor | 3700 | 12',
+    'screen_width': 2400, 'screen_height': 1080, 'screen_dpi': '400', 'memory': 8192,
+}
+TABLET_PROFILE = {
+    'brand': 'Samsung', 'model': 'Samsung SM-X700',
+    'gpu_renderer': 'Adreno (TM) 730', 'gpu_version': 'OpenGL ES 3.2',
+    'system_software': 'Android OS 14 / API-34 (UP1A.231005.007)',
+    'processor_details': 'ARM64 FP ASIMD AES | 2800 | 8',
+    'screen_width': 2560, 'screen_height': 1600, 'screen_dpi': '320', 'memory': 8192,
+}
+PLAYER_ENVS = {'emulator': EMULATOR_PROFILE, 'tablet': TABLET_PROFILE, 'mobile': None}
+DEFAULT_ENV = 'mobile'
+
+# uid -> {'mode': 'BR_RANKED', 'env': 'emulator'}   (set at launch, autoloaded from team file)
+_ACCOUNT_LAUNCH_PROFILE: Dict[str, Dict[str, str]] = {}
+
+
+def set_account_launch_profile(uid, mode: str = DEFAULT_MODE, player_env: str = DEFAULT_ENV):
+    key = str(uid)
+    m = str(mode or DEFAULT_MODE).upper()
+    if m not in MATCH_MODES:
+        m = DEFAULT_MODE
+    e = str(player_env or DEFAULT_ENV).lower()
+    if e not in PLAYER_ENVS:
+        e = DEFAULT_ENV
+    _ACCOUNT_LAUNCH_PROFILE[key] = {'mode': m, 'env': e}
+    return _ACCOUNT_LAUNCH_PROFILE[key]
+
+
+def get_account_launch_profile(uid) -> Dict[str, str]:
+    return _ACCOUNT_LAUNCH_PROFILE.get(str(uid), {'mode': DEFAULT_MODE, 'env': DEFAULT_ENV})
+
+
+def mode_ids(mode: str = DEFAULT_MODE):
+    """-> (mode_id, match_mode, cs_flag)"""
+    prof = MATCH_MODES.get(str(mode or DEFAULT_MODE).upper(), MATCH_MODES[DEFAULT_MODE])
+    return prof['mode_id'], prof['match_mode'], prof['cs_flag']
 ANTI_AFK_MIN_INTERVAL = 1.8
 ANTI_AFK_MAX_INTERVAL = 3.5
 MATCH_SEARCH_TIMEOUT = 45.0
@@ -171,6 +224,15 @@ TEAM_HEARTBEAT_INTERVAL = 0.8
 TEAM_IDLE_ITERS_TEAM = 340
 TEAM_MEMBER_START_DELAY = 0.15
 TEAM_FINAL_WAIT = 0.1
+# Squad room consensus: every bot has its own gateway connection, so Garena can hand out
+# a different room per connection. Joining different rooms is exactly what makes "only one
+# player appear in the match" while the others stay in the team lobby.
+SQUAD_ROOM_CONSENSUS = True
+# If a member never receives its own match-found, reuse the leader's room parameters
+# (match code / udp key / server). The match token from match-found is room-scoped, so
+# this is best-effort — it is logged loudly when used.
+SQUAD_SHARE_LEADER_ROOM = True
+SQUAD_LEADER_ROOM_WAIT = 3.0
 TEAM_READY_DELAY = 0.1
 _accept_friend_request = True
 DEBUG_TEAM_PACKETS = False
@@ -444,6 +506,32 @@ def _load_devices_cache_once():
 def get_device_for_account(account_identifier):
     _load_devices_cache_once()
     key = str(account_identifier)
+    # HAZU: emulator / tablet override wins over the cached+random mobile pool
+    _env = get_account_launch_profile(key).get('env', DEFAULT_ENV)
+    if _env in ('emulator', 'tablet'):
+        prof = PLAYER_ENVS[_env]
+        cached = _DEVICES_MEMORY_CACHE.get(key) if isinstance(_DEVICES_MEMORY_CACHE.get(key), dict) else {}
+        dev = {
+            'unique_device_id': cached.get('unique_device_id') or f'Google|{uuid.uuid4()}',
+            'client_ip': cached.get('client_ip') or random.choice([
+                f'103.{random.randint(4, 15)}.{random.randint(0, 255)}.{random.randint(1, 254)}',
+                f'27.{random.randint(123, 147)}.{random.randint(0, 255)}.{random.randint(1, 254)}',
+            ]),
+            'brand': prof['brand'],
+            'model': prof['model'],
+            'gpu_renderer': prof['gpu_renderer'],
+            'gpu_version': prof['gpu_version'],
+            'system_software': prof['system_software'],
+            'processor_details': prof['processor_details'],
+            'screen_width': prof['screen_width'],
+            'screen_height': prof['screen_height'],
+            'screen_dpi': prof['screen_dpi'],
+            'memory': prof['memory'],
+            'emu': (_env == 'emulator'),
+        }
+        _DEVICES_MEMORY_CACHE[key] = dev
+        _bg_write_json(DEVICES_FILE, dict(_DEVICES_MEMORY_CACHE), indent=2)
+        return dev
     if key in _DEVICES_MEMORY_CACHE and isinstance(_DEVICES_MEMORY_CACHE[key], dict):
         return _DEVICES_MEMORY_CACHE[key]
     dev_list = [('Samsung', 'SM-E135F', 'Mali-G52', 'Android OS 14 / API-34', 1672, 750, '338', 3702, 'ARMv7 VFPv3 NEON | 2002 | 8'), ('Samsung', 'SM-G998B', 'Adreno (TM) 660', 'Android OS 12 / API-31', 2400, 1080, '400', 5602, 'ARM64 FP ASIMD AES | 2840 | 8'), ('Xiaomi', '2201122G', 'Adreno (TM) 730', 'Android OS 13 / API-33', 2400, 1080, '400', 6144, 'ARM64 FP ASIMD AES | 3000 | 8'), ('Realme', 'RMX3700', 'Mali-G710', 'Android OS 14 / API-34', 2412, 1080, '394', 5800, 'ARM64 FP ASIMD AES | 2850 | 8'), ('OnePlus', 'CPH2451', 'Adreno (TM) 740', 'Android OS 13 / API-33', 2340, 1080, '410', 6400, 'ARM64 FP ASIMD AES | 3100 | 8'), ('Vivo', 'V2203', 'Mali-G710', 'Android OS 12 / API-31', 2376, 1080, '398', 5500, 'ARM64 FP ASIMD AES | 2800 | 8'), ('Poco', 'M2102J20SG', 'Adreno (TM) 660', 'Android OS 13 / API-33', 2400, 1080, '395', 5602, 'ARM64 FP ASIMD AES | 2960 | 8')]
@@ -638,7 +726,8 @@ async def _get_total_match_count():
         return sum(_match_counters.values())
 
 def _new_team_state():
-    return {'peers': {}, 'known_uids': set(), 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'pk_code': None, 'searching': False, 'search_started_at': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'members': set(), 'confirmed_members': set(), 'last_accept': {}, 'ready_event': None, 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
+    return {'peers': {}, 'known_uids': set(), 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'pk_code': None, 'searching': False, 'search_started_at': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'members': set(), 'confirmed_members': set(), 'last_accept': {}, 'ready_event': None, 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock(), 'match_rooms': {}, 'room_desync': 0, 'room_shared': 0,
+            'mode_active': None, 'mode_pending': None, 'mode_applied_at': None, 'mode_switches': 0}
 
 async def _trigger_squad_restart(ts: dict, reason: str='Squad restart'):
     async with ts['lock']:
@@ -657,6 +746,39 @@ async def _trigger_squad_restart(ts: dict, reason: str='Squad restart'):
     print_warning(f"[SQUAD] {reason} (cycle #{ts['epoch']})")
 _team_state = _new_team_state()
 _team_states: Dict[str, dict] = {'default': _team_state}
+
+def request_mode_switch(group_id: Optional[str] = None, mode: str = DEFAULT_MODE) -> dict:
+    """Queue a match-mode change for an existing squad.
+
+    The switch is applied at the NEXT match cycle (the squad keeps playing the
+    current match). Returns the queued state.
+    """
+    m = str(mode or DEFAULT_MODE).upper()
+    if m not in MATCH_MODES:
+        return {'ok': False, 'error': f'unsupported mode: {mode}'}
+    ts = _get_team_state(group_id)
+    prev = getattr(ts, '_pending', None)
+    ts['mode_pending'] = {'mode': m, 'requested_at': time.time()}
+    return {
+        'ok': True,
+        'queued': True,
+        'mode': m,
+        'label': MATCH_MODES[m]['label'],
+        'applies': 'next_match',
+    }
+
+
+def get_squad_mode(group_id: Optional[str] = None) -> dict:
+    ts = _get_team_state(group_id)
+    return {
+        'mode': ts.get('mode_active') or DEFAULT_MODE,
+        'label': MATCH_MODES.get(ts.get('mode_active') or DEFAULT_MODE, MATCH_MODES[DEFAULT_MODE])['label'],
+        'pending': (ts.get('mode_pending') or {}).get('mode'),
+        'pending_label': MATCH_MODES.get((ts.get('mode_pending') or {}).get('mode') or '', {}).get('label'),
+        'applied_at': ts.get('mode_applied_at'),
+        'switches': int(ts.get('mode_switches', 0)),
+    }
+
 
 def _get_team_state(group_id: Optional[str]=None) -> dict:
     gid = str(group_id or 'default')
@@ -1220,6 +1342,7 @@ def _sq_prefix(base, region='BD'):
 OB55_MAP_RESOURCES = [{1: 3, 2: 394}, {1: 4, 2: 391}, {1: 5, 2: 192}, {1: 29, 2: 204}, {1: 22, 2: 120}, {1: 14, 2: 175}, {1: 21}]
 
 def create_team(key, iv, region='BD', game_version='1.132.21', mode=1, match_mode=1):
+    # mode/match_mode come from MATCH_MODES (BR_RANKED: 1/1, CS_RANKED: 1/2)
     region = str(region).upper() if region else 'BD'
     cmd = _sq_prefix('05', region)
     fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: int(mode), 4: 3, 5: 'en', 8: {1: 'IDC3', 2: 123, 3: region}, 9: 2, 10: bytes.fromhex('01090a0b1219202729'), 11: 1, 13: int(match_mode), 14: {1: '08FBA33B4BABE2790205390333330000009700050092005F72697EB2134DCBB2467625142201040e38e848dc0e748c3f6aa04d81000000ff1113090dcacfa16d', 2: 478, 3: '7e585d55', 4: 'y[Z]', 6: 12, 7: '15686677735a7506101c', 8: str(game_version), 9: 3, 10: 1, 11: '03626253513637754174'}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB55_MAP_RESOURCES, 27: 'a_6534489873065906362'}}
@@ -1263,9 +1386,9 @@ _BRR_14_3 = '7e585b531407064e5c060f5c545605510454060e0f565a0855000f5700035a53050
 _BRR_14_7 = '1c07444b420505050507161c627f716373697b5f547150535453'
 _BRR_14_11 = 'bbSQ68RnTqvPAtV2KyoVlUpGpMXJXdsTiFVIfJ+7BSOgmZQUjUvIfl0abSNF8A1HaobXTtLCKIlke271rUesYIqWs6tBxcqptWSENyp+OpIiHEebgPPkp8mJfTKx7/xyTOd5+r5nUtDiWOsvk4x70kFRzYYsXslFyxgcs7i+Gd8pistEh4oIKBhK/pqObAPonP2MRfykXVlwr2aqYNWaiKvwg160yg5QMrxBhKPEktDUEREOLOOqTn7BgyPCchOSmO3O8665pTjHzZx4wKV+Hz7KcuPNqZMWBrsFwcw8/eACZfvSWDZKhXivvchspGQatFjdQV83z+czsP+ALOPx2Rvf1Yw1LAp5PgOw2clCOQ9hOxyyv8mq4RDK1cJDGOT/L8xrv08eZpExjA7g5P6uf0B8To3U8sKTKHevbdoRAC/lUfWL9PaS6jLp9cN9VLgpe1/xpLkc8dw9X4PpGswKOeeuR2Vm8oX15lhOWj3oLMfzgXssimHxrAQrRG/nHre5Nn4cXhnA/MAG3SrDErspw+lquHeq4ZGjUpxo+fjKk2SymcYgAO2RW0IsyV9b9vJ5j771OZd2PJs05ThGtVgFA/hWg/tAmYv5S0y4y52b1AOiaqtkmp6HNjguqYIaE90v5uOmlBOBeMwMD/Lb3mRs9vQRTZNxN3nsQ/2FZwMbt52n3pUNmSvfLyacmJ1nZy2LDTIXAbRXgk561x4='
 
-def jxe_br_create_team(key, iv, game_version='1.132.21', region='BD'):
+def jxe_br_create_team(key, iv, game_version='1.132.21', region='BD', mode_id=1, match_mode=1, cs_flag=0):
     reg = str(region or 'BD').upper()
-    fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: 1, 4: 3, 5: 'en', 8: [{1: 'IDC2', 3: reg}, {1: 'IDC3', 3: reg}, {1: 'IDC1', 3: reg}], 9: 2, 10: bytes.fromhex('01090a0b1219202729'), 11: 1, 13: 1, 14: {1: _BRR_14_1, 2: 181, 3: bytes.fromhex(_BRR_14_3), 4: 'vYY]', 6: 12, 7: bytes.fromhex(_BRR_14_7), 8: str(game_version or '1.132.21'), 9: 6, 10: 1, 11: b'\x03' + _BRR_14_11.encode()}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB55_MAP_RESOURCES}}
+    fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: int(mode_id), 4: 3, 5: 'en', 8: [{1: 'IDC2', 3: reg}, {1: 'IDC3', 3: reg}, {1: 'IDC1', 3: reg}], 9: 2, 10: bytes.fromhex('01090a0b1219202729'), 11: 1, 13: int(match_mode), 14: {1: _BRR_14_1, 2: 181, 3: bytes.fromhex(_BRR_14_3), 4: 'vYY]', 6: 12, 7: bytes.fromhex(_BRR_14_7), 8: str(game_version or '1.132.21'), 9: (6 if not cs_flag else 4), 10: 1, 11: b'\x03' + _BRR_14_11.encode()}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB55_MAP_RESOURCES}}
     return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
 
 def jxe_br_create_proto(fields):
@@ -1282,9 +1405,9 @@ def _jxe_br_prefix(region='BD'):
         return '0519'
     return '0515'
 
-def jxe_br_join_match(account_id, group_id, key, iv, region='BD', game_version='1.132.21'):
+def jxe_br_join_match(account_id, group_id, key, iv, region='BD', game_version='1.132.21', mode_id=1, match_mode=1, cs_flag=0):
     reg = str(region or 'BD').upper()
-    fields = {1: 4, 2: {1: int(account_id), 3: int(account_id), 4: bytes.fromhex('0107090a0b120f19202729'), 8: 1, 9: {1: '08FBA33B0522052002041B0222220007000C00010004000547E265AE1080779546762514110104076fa2e8770e748c3f6a68ed75000000ff08080500cacfa16d', 2: 235, 3: {14: 80, 11: 86}, 4: '{Y\\R', 6: 13, 7: {2: 4}, 8: str(game_version), 9: 2, 10: 1, 11: '0362625351'}, 10: str(group_id), 11: {1: 'IDC3', 2: 107, 3: reg}, 13: 'en', 16: '374f5219', 20: {1: 21}, 23: 'a_6534489873065906362', 24: 'https://dl-sg-production.freefiremobile.com/', 27: {1: 2, 2: 4}}}
+    fields = {1: 4, 2: {1: int(account_id), 3: int(account_id), 4: bytes.fromhex('0107090a0b120f19202729'), 8: int(match_mode), 9: {1: '08FBA33B0522052002041B0222220007000C00010004000547E265AE1080779546762514110104076fa2e8770e748c3f6a68ed75000000ff08080500cacfa16d', 2: 235, 3: {14: 80, 11: 86}, 4: '{Y\\R', 6: 13, 7: {2: 4}, 8: str(game_version), 9: (2 if not cs_flag else 3), 10: 1, 11: '0362625351'}, 10: str(group_id), 11: {1: 'IDC3', 2: 107, 3: reg}, 13: 'en', 16: '374f5219', 20: {1: 21}, 23: 'a_6534489873065906362', 24: 'https://dl-sg-production.freefiremobile.com/', 27: {1: 2, 2: 4}}}
     return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
 
 def jxe_br_start_match(account_id, key, iv, region='BD'):
@@ -1828,9 +1951,30 @@ def _sync_build_padded(content):
 async def build_padded(content):
     return _sync_build_padded(content)
 
+def _safe_layout(layout, mask=None):
+    """Header layouts are digit masks over 0..4 (sendOption, cmd, orderId, flags, length).
+
+    A server-issued match code can contain digits outside that set. That used to raise
+    KeyError inside _sync_encode_header, which the match loop reported as
+    "[FUNC] Match parse: 5" and then discarded the found match. Fall back to the
+    canonical non-RUDP layout instead of failing the match.
+    """
+    try:
+        codes = [int(c) for c in str(layout).strip()]
+    except Exception:
+        return [0, 1, 3, 4]
+    if not codes or any(c not in _FIELD_SIZES for c in codes):
+        if mask is not None:
+            return _safe_layout(mask)
+        return [0, 1, 3, 4]
+    return codes
+
+
 def _sync_encode_header(layout, so, cmd, oid, flags, length, k, v80):
     out = bytearray()
     for code in layout:
+        if code not in _FIELD_SIZES:
+            continue
         if code == 0:
             val = so
         elif code == 1:
@@ -1863,6 +2007,7 @@ async def crc7_buff(crc, buf):
     return _sync_crc7_buff(crc, buf)
 
 def _sync_sv_frame(msg_key, layout, so, cmd, oid, flags, content, key, encrypted=True):
+    layout = _safe_layout(layout)
     k = key[0]
     v80 = (k << 8 | k) & 65535
     body = _sync_tea_cbc_encrypt(_sync_build_padded(content), key) if encrypted else content
@@ -1878,6 +2023,7 @@ async def sv_frame(msg_key, layout, so, cmd, oid, flags, content, key, encrypted
     return _sync_sv_frame(msg_key, layout, so, cmd, oid, flags, content, key, encrypted=encrypted)
 
 def _sync_build_packet(msg_key, layout, so, cmd, oid, flags, content, key, encrypted=True):
+    layout = _safe_layout(layout)
     k = key[0]
     v80 = (k << 8 | k) & 65535
     body = _sync_tea_cbc_encrypt(_sync_build_padded(content), key) if encrypted else content
@@ -1901,6 +2047,10 @@ def _sync_layouts_from_mask(mask):
         return cached
     ru = [int(c) for c in ms]
     nr = [c for c in ru if c != 2]
+    if any(c not in _FIELD_SIZES for c in ru):
+        print_warning(f'[RUDP] match code {ms} is not a valid header layout -> using default layout')
+        ru = [0, 1, 2, 3, 4]
+        nr = [0, 1, 3, 4]
     res = (ru, nr)
     if len(_LAYOUT_CACHE) < 1024:
         _LAYOUT_CACHE[ms] = res
@@ -1916,7 +2066,7 @@ def _sync_build_hello_packet(text, key, layout):
     content = b'\x10\x00\x00\x00' + data + b'\x00' * (29 - 4 - len(data))
     k = key[0] if key else 10
     v80 = (k << 8 | k) & 65535
-    layout = [int(c) for c in str(layout).strip()] if isinstance(layout, str) else list(layout)
+    layout = _safe_layout(layout)
     padded = _sync_build_padded(content)
     enc_body = _sync_tea_cbc_encrypt(padded, key)
     hdr = _sync_encode_header(layout, 1, 1, 0, 1, len(enc_body), k, v80)
@@ -2391,6 +2541,7 @@ class MoveState:
         self.undecoded = 0
         self.last_2001_head = None
         self.owner_uid = None
+        self.bootstrap = False
 
     def diagnostics(self):
         top = ', '.join((f'{c}x{n}' for c, n in self.cmd_counts.most_common(10))) or 'none'
@@ -2519,14 +2670,28 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             return True
         except asyncio.TimeoutError:
             return False
+    # The server does not always send our own-state (cmd 2001) right away — sometimes
+    # never. Waiting for it silently meant the bot sent ZERO input, looked AFK, and got
+    # dropped back to the squad ("stays in match 1 min, then back in team").
+    # After AUTO_MOVE_SPAWN_TIMEOUT we start moving from a bootstrap position instead.
     next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
+    _waited = 0.0
     while state.slot is None or state.server_pos is None:
-        if time.time() > next_report and DEBUG_TEAM_PACKETS:
-            print_warning(f'[MOVE]{label} waiting own-state: {state.diagnostics()}')
-            next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
-        if await wait(0.15):
+        if _waited >= AUTO_MOVE_SPAWN_TIMEOUT:
+            state.bootstrap = True
+            print_warning(f'[MOVE]{label} no own-state after {AUTO_MOVE_SPAWN_TIMEOUT:.0f}s -> '
+                          f'bootstrap movement so the player is not dropped for idling')
+            break
+        if time.time() > next_report:
+            if DEBUG_TEAM_PACKETS or _waited >= AUTO_MOVE_SPAWN_TIMEOUT / 2:
+                print_warning(f'[MOVE]{label} waiting own-state ({_waited:.0f}s): {state.diagnostics()}')
+            next_report = time.time() + 5.0
+        if await wait(0.5):
             return
-    pos = list(state.server_pos)
+        _waited += 0.5
+    pos = list(state.server_pos) if state.server_pos else [0.0, 0.0, 0.0]
+    if state.slot is None:
+        state.slot = 0
     seen_seq = state.server_update_seq
     heading = random.uniform(-math.pi, math.pi)
     anchor = list(pos)
@@ -2638,6 +2803,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
         local_closed = False
         send_lock = asyncio.Lock()
         anti_started = False
+        udp_stats = {'acks_in': 0, 'pings_replied': 0, 'hello_retries': 0, 'frames_in': 0, 'ping_loop_guard': 0}
         last_activity = time.time()
         consecutive_resets = 0
         thunder_bytes = bytes.fromhex(thunder)
@@ -2652,6 +2818,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             frame = _sync_decode_packet(resp, udp_key_bytes, match_code, needed_cmds=_UDP_NEEDED_CMDS)
             if not frame:
                 return
+            udp_stats['frames_in'] += 1
             try:
                 move_state.on_server_frame(frame)
             except Exception:
@@ -2687,6 +2854,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                         transport.sendto(r, saddr)
                     ack_state = 'ack_sent_waiting'
                 elif pt == 'ACK':
+                    udp_stats['acks_in'] += 1
                     if ack_state == 'waiting_for_hello_reply':
                         _, r = _sync_reply_for(frame, udp_key_bytes, match_code)
                         if r and transport is not None:
@@ -2696,14 +2864,27 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                     elif ack_state == 'ack_sent_waiting':
                         ack_state = 'ready_to_send_thunder'
                         wake_event.set()
+                    # NOTE: an ACK after the handshake is complete is NOT answered.
+                    # Replying to it made both sides ACK each other forever
+                    # (measured 72k ACKs / 10s against the mock server).
+                elif pt == 'PING':
+                    # The reply to a PING is itself a cmd-3 frame. If we always answer,
+                    # the peer answers our answer: an infinite ping-pong (measured
+                    # 362k PINGs in 15s against the mock server). So:
+                    #   1) ignore a PING that echoes the counter we just replied with
+                    #   2) hard cap the number of replies per match
+                    c = frame.get('content') or b''
+                    counter = bytes(c[:4]) if len(c) >= 4 else bytes(c)
+                    if counter and counter == udp_stats.get('_last_ping_echo'):
+                        udp_stats['ping_loop_guard'] += 1
+                    elif udp_stats['pings_replied'] >= 2000:
+                        udp_stats['ping_loop_guard'] += 1
                     else:
                         _, r = _sync_reply_for(frame, udp_key_bytes, match_code)
                         if r and transport is not None:
                             transport.sendto(r, saddr)
-                elif pt == 'PING':
-                    _, r = _sync_reply_for(frame, udp_key_bytes, match_code)
-                    if r and transport is not None:
-                        transport.sendto(r, saddr)
+                        udp_stats['pings_replied'] += 1
+                        udp_stats['_last_ping_echo'] = counter
                 elif pt == 'JOIN_MATCH' and (not join_match_rcv):
                     _, r = _sync_reply_for(frame, udp_key_bytes, match_code)
                     if r and transport is not None:
@@ -2775,14 +2956,22 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             if ack_state == 'ready_to_send_thunder' and (not thunder_sent):
                 await start_startup_safe(send_startup)
             elif ack_state == 'waiting_for_hello_reply':
-                if now - last_activity > 5.0:
+                # exponential backoff: 1.5s, 3s, 6s ... max 4 attempts (was: retry every 5s forever)
+                _hello_delay = min(8.0, 1.5 * (2 ** udp_stats['hello_retries']))
+                if now - last_activity > _hello_delay:
+                    if udp_stats['hello_retries'] >= 4:
+                        print_warning(f'[MATCH #{match_index}] Handshake timeout after {udp_stats["hello_retries"]} retries '
+                                      f'(room={match_code} server={rip}:{port} frames_in={udp_stats["frames_in"]}) '
+                                      f'-> room likely never accepted the join')
+                        break
                     try:
                         hp = _sync_build_hello_packet(hello_tag, udp_key_bytes, match_code)
                         transport.sendto(bytes.fromhex(hp), (rip, port))
                     except Exception:
                         pass
+                    udp_stats['hello_retries'] += 1
                     last_activity = now
-                if now - t0 > 25.0:
+                if now - t0 > 30.0:
                     print_warning(f'[MATCH #{match_index}] Handshake timeout')
                     break
             elif ack_state == 'thunder_sharma_sent':
@@ -2841,6 +3030,10 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                 await asyncio.gather(*_to_cancel, return_exceptions=True)
             except Exception:
                 pass
+        if udp_stats['frames_in'] or udp_stats['acks_in']:
+            print_info(f'[MATCH #{match_index}] UDP stats: frames_in={udp_stats["frames_in"]} '
+                       f'acks_in={udp_stats["acks_in"]} pings_replied={udp_stats["pings_replied"]} '
+                       f'hello_retries={udp_stats["hello_retries"]} ping_loop_guard={udp_stats["ping_loop_guard"]}')
         rem = await _dec_match(stat_uid)
         _cap_txt = f'{rem}/{MAX_CONCURRENT_MATCHES}' if MAX_CONCURRENT_MATCHES > 0 else f'{rem} live'
         if completed:
@@ -3275,8 +3468,13 @@ async def _close_writer_fast(writer):
     except Exception:
         pass
 
-async def functional_battle_royale(addrs, starter_packet, account_region, client_version, key, iv, account_id='', account_data=None, account_level=2, max_reconnects=10, group_id=None):
+async def functional_battle_royale(addrs, starter_packet, account_region, client_version, key, iv, account_id='', account_data=None, account_level=2, max_reconnects=10, group_id=None, mode=None, player_env=None):
     ts = _get_team_state(group_id)
+    _mode = str(mode or get_account_launch_profile(account_id).get('mode') or DEFAULT_MODE).upper()
+    if _mode not in MATCH_MODES:
+        _mode = DEFAULT_MODE
+    _mode_id, _match_mode, _cs_flag = mode_ids(_mode)
+    print_info(f'[MODE] {account_id} -> {MATCH_MODES[_mode]["label"]} (mode={_mode_id} match_mode={_match_mode} cs={_cs_flag}) env={player_env or get_account_launch_profile(account_id).get("env")}')
     reconnects = 0
     if not addrs or ':' not in str(addrs):
         addrs = '202.81.106.94:39699'
@@ -3400,7 +3598,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 except Exception:
                     own_id_num = 0
             try:
-                pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version)
+                pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version, mode=_mode_id, match_mode=_match_mode)
                 if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                     _writer_ref['w'].write(pkt)
                     await _writer_ref['w'].drain()
@@ -3535,7 +3733,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         await asyncio.sleep(0.15)
                         if await _team_member_count(ts=ts) < TEAM_SIZE:
                             continue
-                        sm = start_match_team(int(oid), current_key, current_iv, region=account_region)
+                        sm = start_match_team(int(oid), current_key, current_iv, region=account_region, mode=_mode_id, match_mode=_match_mode)
                         if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                             _writer_ref['w'].write(sm)
                             await _writer_ref['w'].drain()
@@ -3627,6 +3825,27 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             gateway_ping_task = None
             team_coord_task = None
             member_trigger_task = None
+            # ---- queued match-mode switch: applied here, i.e. at the start of
+            # every new match cycle, so the current match is never disturbed ----
+            try:
+                _pend = ts.get('mode_pending')
+                if _pend and _pend.get('mode') and _pend['mode'] != _mode:
+                    _prev_mode = _mode
+                    _mode = _pend['mode']
+                    _mode_id, _match_mode, _cs_flag = mode_ids(_mode)
+                    ts['mode_active'] = _mode
+                    ts['mode_applied_at'] = time.time()
+                    ts['mode_switches'] = int(ts.get('mode_switches', 0)) + 1
+                    ts['mode_pending'] = None
+                    set_account_launch_profile(uid_str, mode=_mode,
+                                               player_env=get_account_launch_profile(uid_str).get('env', DEFAULT_ENV))
+                    print_success(f'[MODE] Squad mode switch applied: {MATCH_MODES[_prev_mode]["label"]} -> '
+                                  f'{MATCH_MODES[_mode]["label"]} (uid {uid_str}, mode={_mode_id} match_mode={_match_mode} '
+                                  f'cs={_cs_flag}) — takes effect from this match cycle')
+                elif not ts.get('mode_active'):
+                    ts['mode_active'] = _mode
+            except Exception as _me:
+                print_warning(f'[MODE] pending switch error: {_me}')
             try:
                 if bot_state.is_paused(uid_str):
                     try:
@@ -3947,6 +4166,57 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             if '5' in res and 'data' in res['5']:
                                 block_val = res['5']['data'].get('1', {}).get('data')
                             effective = match_account_id or account_id or 'BD_BOT'
+
+                            # ---------- SQUAD ROOM CONSENSUS ----------
+                            # Each bot has its own gateway connection, so Garena can answer
+                            # with a different room. If the squad joins different rooms, you
+                            # see one player in the match and the rest stuck in the team lobby.
+                            if TEAM_MODE and SQUAD_ROOM_CONSENSUS and (token and udp_key and match_code and server_ip_port):
+                                async with ts['lock']:
+                                    rooms = ts.setdefault('match_rooms', {})
+                                    my_leader = ts.get('leader_uid') == uid_str
+                                    leader_room = rooms.get(str(ts.get('leader_uid')))
+                                # leader: publish its room; members: adopt the leader's room
+                                if my_leader:
+                                    async with ts['lock']:
+                                        rooms[uid_str] = {
+                                            'match_code': str(match_code), 'udp_key': str(udp_key),
+                                            'token': token, 'server_ip_port': str(server_ip_port),
+                                            'block_val': block_val, 'at': time.time(),
+                                        }
+                                        ts['match_rooms'] = rooms
+                                else:
+                                    _waited_room = 0.0
+                                    while _waited_room < SQUAD_LEADER_ROOM_WAIT and not rooms.get(str(ts.get('leader_uid'))):
+                                        await asyncio.sleep(0.2)
+                                        _waited_room += 0.2
+                                        async with ts['lock']:
+                                            rooms = ts.get('match_rooms', {}) or {}
+                                    lroom = rooms.get(str(ts.get('leader_uid')))
+                                    if lroom:
+                                        same = (str(lroom.get('match_code')) == str(match_code)
+                                                and str(lroom.get('server_ip_port')) == str(server_ip_port))
+                                        if same:
+                                            async with ts['lock']:
+                                                ts['room_shared'] = int(ts.get('room_shared', 0)) + 1
+                                            print_success(f'[SQUAD] {uid_str} joins leader room {match_code} (same as leader)')
+                                        else:
+                                            print_warning(
+                                                f'[SQUAD] ROOM DESYNC: {uid_str} was given room {match_code}@{server_ip_port} '
+                                                f'but leader {ts.get("leader_uid")} is in {lroom.get("match_code")}@'
+                                                f'{lroom.get("server_ip_port")} -> following the leader '
+                                                f'(only the leader\'s token is valid for that room)')
+                                            async with ts['lock']:
+                                                ts['room_desync'] = int(ts.get('room_desync', 0)) + 1
+                                            match_code = lroom['match_code']
+                                            udp_key = lroom['udp_key']
+                                            server_ip_port = lroom['server_ip_port']
+                                            token = lroom['token']
+                                            block_val = lroom.get('block_val') or block_val
+                                            effective = lroom.get('account_id') or effective
+                                    elif SQUAD_SHARE_LEADER_ROOM:
+                                        print_warning(f'[SQUAD] {uid_str} got no leader room in '
+                                                      f'{SQUAD_LEADER_ROOM_WAIT:.0f}s -> joining own room {match_code}')
                             if token and udp_key and match_code and server_ip_port:
                                 try:
                                     async with ts['lock']:
@@ -3957,7 +4227,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 except Exception:
                                     pass
                                 acc_tok = current_account_data.get('access_token', '') if current_account_data else ''
-                                mid, mp = (BR_MODE_ID, BR_MAP_ID)
+                                mid, mp = (_mode_id, BR_MAP_ID)
                                 tag = 'BATTLE_ROYALE'
                                 thunder, sharma = await build_match_startup_packets(token, udp_key, match_code, effective, block_val or 0, server_ip=server_ip_port, region=account_region, client_version=client_version, access_token=acc_tok, mode_id=mid, map_id=mp)
                                 match_index = await _inc_match(uid_str)
@@ -3995,7 +4265,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 await asyncio.sleep(NON_MATCH_RECONNECT_DELAY)
                                 break
                         except Exception as e:
-                            print_error(f'[FUNC] Match parse: {e}')
+                            print_error(f'[FUNC] Match parse failed: {type(e).__name__}: {e} '
+                                        f'(head={hex_data[:24]})')
                             consecutive_parse_failures += 1
                             await _close_writer_fast(writer)
                             await asyncio.sleep(NON_MATCH_RECONNECT_DELAY)
@@ -4447,7 +4718,8 @@ async def run_account_worker(ad, label, group_id=None, clan_id=None):
                 except Exception:
                     pass
         exp_task = asyncio.create_task(exp_refresher())
-        await functional_battle_royale(ad['functional_addrs'], tcp_online, ad.get('region', 'BD'), ad.get('client_version', '1.132.21'), ad['aes_ak'], ad['iv_i'], account_id=acc_id, account_data=ad, account_level=int(ad.get('level', 2) or 2), group_id=group_id)
+        _lp = get_account_launch_profile(acc_id)
+        await functional_battle_royale(ad['functional_addrs'], tcp_online, ad.get('region', 'BD'), ad.get('client_version', '1.132.21'), ad['aes_ak'], ad['iv_i'], account_id=acc_id, account_data=ad, account_level=int(ad.get('level', 2) or 2), group_id=group_id, mode=_lp['mode'], player_env=_lp['env'])
     except asyncio.CancelledError:
         raise
     except Exception as e:
@@ -4463,7 +4735,10 @@ async def run_account_worker(ad, label, group_id=None, clan_id=None):
                 except Exception:
                     pass
 
-async def account_loop_guest(uid, password, region_override=None, clan_override=None, group_id=None):
+async def account_loop_guest(uid, password, region_override=None, clan_override=None, group_id=None,
+                          mode=None, player_env=None):
+    if mode or player_env:
+        set_account_launch_profile(uid, mode=mode or DEFAULT_MODE, player_env=player_env or DEFAULT_ENV)
     while True:
         try:
             print_info(f'[LOGIN] Guest {uid}...')

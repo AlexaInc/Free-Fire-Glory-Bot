@@ -152,6 +152,86 @@ SUPPORTED_REGIONS = [
 ]
 DEFAULT_REGION = "BD"
 
+# ---------------------------------------------------------------
+# HAZU MATCH MODES
+#   mode_id  -> team-create "mode" field
+#   match_mode -> team-create "match_mode" / start-match fields
+#   cs_flag  -> Clash Squad marker (ranked CS uses 1 in the match-start block)
+# ---------------------------------------------------------------
+MATCH_MODES = {
+    "BR_RANKED": {"label": "BR Ranked", "short": "BR", "mode_id": 1, "match_mode": 1, "cs_flag": 0},
+    "CS_RANKED": {"label": "CS Ranked", "short": "CS", "mode_id": 1, "match_mode": 2, "cs_flag": 1},
+}
+DEFAULT_MODE = "BR_RANKED"
+
+
+def is_supported_mode(mode: str) -> bool:
+    return str(mode or "").strip().upper() in MATCH_MODES
+
+
+def _clean_mode(mode: str, fallback: str = DEFAULT_MODE) -> str:
+    m = str(mode or "").strip().upper()
+    return m if m in MATCH_MODES else fallback
+
+
+def mode_profile(mode: str = DEFAULT_MODE) -> Dict[str, Any]:
+    """Numeric knobs the packet builders need for a given mode."""
+    prof = dict(MATCH_MODES[_clean_mode(mode)])
+    prof["mode"] = _clean_mode(mode)
+    return prof
+
+
+# ---------------------------------------------------------------
+# HAZU PLAYER ENVIRONMENT
+#   "emulator" -> device model/OS matching a desktop emulator
+#   "tablet"   -> large-screen Android device
+#   "mobile"   -> regular phone profile (legacy behaviour)
+# ---------------------------------------------------------------
+PLAYER_ENVS = {
+    "emulator": {
+        "label": "Emulator", "short": "EMU",
+        "brand": "Google", "model": "Google sdk_gphone64_x86_64",
+        "gpu_renderer": "Android Emulator OpenGL ES Translator (Google SwiftShader)",
+        "gpu_version": "OpenGL ES 3.0 (4.5.0)",
+        "system_software": "Android OS 12 / API-31 (SP1A.210812.016)",
+        "processor_details": "AMD Ryzen 5 5600X 6-Core Processor | 3700 | 12",
+        "screen_width": 2400, "screen_height": 1080, "screen_dpi": "400", "memory": 8192,
+    },
+    "tablet": {
+        "label": "Tablet", "short": "TAB",
+        "brand": "Samsung", "model": "Samsung SM-X700",
+        "gpu_renderer": "Adreno (TM) 730", "gpu_version": "OpenGL ES 3.2",
+        "system_software": "Android OS 14 / API-34 (UP1A.231005.007)",
+        "processor_details": "ARM64 FP ASIMD AES | 2800 | 8",
+        "screen_width": 2560, "screen_height": 1600, "screen_dpi": "320", "memory": 8192,
+    },
+    "mobile": {
+        "label": "Mobile", "short": "PHONE",
+        "brand": "Samsung", "model": "Samsung SM-E135F",
+        "gpu_renderer": "Mali-G52", "gpu_version": "OpenGL ES 3.2 v1.r38p1",
+        "system_software": "Android OS 14 / API-34 (UP1A.231005.007)",
+        "processor_details": "ARMv7 VFPv3 NEON | 2002 | 8",
+        "screen_width": 1672, "screen_height": 750, "screen_dpi": "338", "memory": 3702,
+    },
+}
+DEFAULT_ENV = "mobile"
+
+
+def is_supported_env(env: str) -> bool:
+    return str(env or "").strip().lower() in PLAYER_ENVS
+
+
+def _clean_env(env: str, fallback: str = DEFAULT_ENV) -> str:
+    e = str(env or "").strip().lower()
+    return e if e in PLAYER_ENVS else fallback
+
+
+def env_profile(env: str = DEFAULT_ENV) -> Dict[str, Any]:
+    prof = dict(PLAYER_ENVS[_clean_env(env)])
+    prof["env"] = _clean_env(env)
+    return prof
+
+
 
 def is_supported_region(region: str) -> bool:
     return str(region or "").strip().upper() in SUPPORTED_REGIONS
@@ -586,13 +666,16 @@ def _invalidate_teams_memo():
     _teams_memo_time = 0.0
 
 
-def save_team_file(clan_id: str, region: str, accounts: list, group_id: Optional[str] = None) -> str:
+def save_team_file(clan_id: str, region: str, accounts: list, group_id: Optional[str] = None,
+                   mode: str = DEFAULT_MODE, player_env: str = DEFAULT_ENV) -> str:
     gid = str(group_id).strip() if group_id else _next_unique_group_id(str(clan_id))
     path = os.path.join(TEAMS_DIR, f"group_{gid}.json")
     data = {
         "clan_id": str(clan_id),
         "region": str(region).upper(),
         "group_id": gid,
+        "mode": _clean_mode(mode),
+        "env": _clean_env(player_env),
         "created_at": time.time(),
         "accounts": accounts,
     }
@@ -600,6 +683,24 @@ def save_team_file(clan_id: str, region: str, accounts: list, group_id: Optional
         json.dump(data, f, indent=2)
     _invalidate_teams_memo()
     return gid
+
+
+def _update_team_file_mode(group_id: str, mode: str) -> bool:
+    """Persist a queued match mode into teams/group_*.json."""
+    gid = str(group_id).strip()
+    path = os.path.join(TEAMS_DIR, f"group_{gid}.json")
+    if not os.path.exists(path):
+        return False
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    data["mode"] = _clean_mode(mode)
+    data["mode_updated_at"] = time.time()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+    _invalidate_teams_memo()
+    return True
 
 
 def load_all_team_files() -> list:
@@ -2220,7 +2321,9 @@ async def account_loop_guest(uid: str, password: str, region_override: Optional[
 
 
 # ==================== FOUR-ACCOUNT SQUAD CREATION ====================
-async def create_four_accounts(region: str, clan_id: str, count: int = 4, password_prefix: str = "STR", owner_username: Optional[str] = None):
+async def create_four_accounts(region: str, clan_id: str, count: int = 4, password_prefix: str = "STR",
+                            owner_username: Optional[str] = None, mode: str = DEFAULT_MODE,
+                            player_env: str = DEFAULT_ENV):
     bot_state.creating = True
     bot_state.create_progress = []
     bot_state.create_meta = {
@@ -2231,6 +2334,8 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         "region": region,
         "clan_id": str(clan_id),
         "started_at": time.time(),
+        "mode": mode,
+        "env": player_env,
         "stage_text": f"Connecting to {region} guest service...",
     }
 
@@ -2251,7 +2356,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         bot_state.log(s, "info")
 
     try:
-        _prog(f"[HAZU GENERATOR] Initializing Active Guest Generation ({count} bots, Region: {region})...")
+        _prog(f"[HAZU GENERATOR] Initializing Active Guest Generation ({count} bots, Region: {region}, Mode: {MATCH_MODES[mode]['label']}, Env: {PLAYER_ENVS[player_env]['label']})...")
         bot_state.create_meta["step"] = 2
         bot_state.create_meta["stage_text"] = f"Generating accounts · 0 of {count}"
         loop = asyncio.get_running_loop()
@@ -2294,7 +2399,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             }
             for a in accounts
         ]
-        gid = save_team_file(clan_id, region, team_accounts)
+        gid = save_team_file(clan_id, region, team_accounts, mode=mode, player_env=player_env)
         _prog(f"[TEAM SAVED] Created Group {gid} ({len(accounts)} bots)")
 
         # Pre-seed session cache with active tokens and real session keys (only when JWT exists)
@@ -2367,10 +2472,11 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                 clan_id=str(clan_id),
             )
             bot_state.update_status(acc_id_s, "CONNECTING", 0)
+            br_engine.set_account_launch_profile(uid_s, mode=mode, player_env=player_env)
             task = asyncio.create_task(br_engine.account_loop_guest(
                 uid_s, a["password"],
                 region_override=region, clan_override=clan_id,
-                group_id=gid
+                group_id=gid, mode=mode, player_env=player_env
             ))
             bot_state.account_workers[uid_s] = task
             _prog(f"   [OK] Bot worker {i+1}/{len(accounts)} active (UID: {a['uid']})")
@@ -2427,6 +2533,19 @@ async def api_ping(request):
         "version": "OB55",
         "regions": SUPPORTED_REGIONS,
         "default_region": DEFAULT_REGION,
+    })
+
+
+async def api_launch_options(request):
+    """Everything the launch form needs: modes, environments, regions."""
+    return aiohttp.web.json_response({
+        "ok": True,
+        "regions": SUPPORTED_REGIONS,
+        "default_region": DEFAULT_REGION,
+        "modes": [{"id": k, "label": v["label"], "short": v["short"]} for k, v in MATCH_MODES.items()],
+        "default_mode": DEFAULT_MODE,
+        "environments": [{"id": k, "label": v["label"], "short": v["short"]} for k, v in PLAYER_ENVS.items()],
+        "default_env": DEFAULT_ENV,
     })
 
 
@@ -2606,12 +2725,14 @@ async def api_create_team(request):
     try:
         body = await request.json()
         region = _clean_region(body.get("region", DEFAULT_REGION))
+        mode = _clean_mode(body.get("mode", DEFAULT_MODE))
+        player_env = _clean_env(body.get("env", DEFAULT_ENV))
         clan_id = str(body.get("clan_id", "")).strip() or "3101807266"
         count = int(body.get("count", 4))
         if bot_state.creating:
             return aiohttp.web.json_response({"ok": False, "error": "Creation already in progress"})
         count = max(1, min(4, count))
-        asyncio.create_task(create_four_accounts(region, clan_id, count, "STR"))
+        asyncio.create_task(create_four_accounts(region, clan_id, count, "STR", mode=mode, player_env=player_env))
         return aiohttp.web.json_response({"ok": True, "msg": f"Creating {count} HAZU bots for {region}..."})
     except Exception as e:
         return aiohttp.web.json_response({"ok": False, "error": str(e)})
@@ -2828,6 +2949,8 @@ async def api_start_guild(request):
     guild_id = str(body.get("clan_id") or body.get("guild_id", "")).strip()
     count = int(body.get("count", 4))
     region = _clean_region(body.get("region", DEFAULT_REGION))
+    mode = _clean_mode(body.get("mode", DEFAULT_MODE))
+    player_env = _clean_env(body.get("env", DEFAULT_ENV))
     if not guild_id:
         return aiohttp.web.json_response({"ok": False, "error": "Guild / Clan ID is required"})
     if bot_state.creating:
@@ -2842,11 +2965,20 @@ async def api_start_guild(request):
         "clan_id": guild_id,
         "count": count,
         "region": region,
+        "mode": mode,
+        "env": player_env,
         "at": time.time()
     })
     save_users(users)
-    asyncio.create_task(create_four_accounts(region, guild_id, count, "STR", owner_username=s["username"]))
-    return aiohttp.web.json_response({"ok": True, "credits_left": u["credits"]})
+    asyncio.create_task(create_four_accounts(
+        region, guild_id, count, "STR",
+        owner_username=s["username"], mode=mode, player_env=player_env,
+    ))
+    bot_state.log(f"[LAUNCH] {s['username']} -> {count} bots | region={region} mode={mode} env={player_env}", "info")
+    return aiohttp.web.json_response({
+        "ok": True, "credits_left": u["credits"],
+        "region": region, "mode": mode, "env": player_env,
+    })
 
 
 async def api_teams(request):
@@ -2966,6 +3098,14 @@ async def api_teams(request):
         squad_gid = str(t.get("group_id") or cid or "default")
         matched_cnt = sum(1 for b in bots_live if b.get("in_guild"))
         t_copy["group_id"] = squad_gid
+        t_copy["mode"] = _clean_mode(t.get("mode"))
+        t_copy["mode_label"] = MATCH_MODES[t_copy["mode"]]["label"]
+        try:
+            t_copy["mode_state"] = br_engine.get_squad_mode(squad_gid)
+        except Exception:
+            t_copy["mode_state"] = None
+        t_copy["env"] = _clean_env(t.get("env"))
+        t_copy["env_label"] = PLAYER_ENVS[t_copy["env"]]["label"]
         t_copy["clan_name"] = c_summary["clan_name"]
         t_copy["clan_info"] = c_summary
         t_copy["group_glory"] = group_member_glory
@@ -3083,11 +3223,12 @@ def _restart_team_accounts(t: dict) -> int:
 
 async def api_team_action(request):
     try:
+        s = _current_user(request) or {"username": "unknown"}
         body = await request.json()
         group_id = str(body.get("group_id") or "").strip()
         clan_id = str(body.get("clan_id") or "").strip()
         action = str(body.get("action") or "").strip().lower()
-        if action not in ("pause", "resume", "toggle_pause", "restart"):
+        if action not in ("pause", "resume", "toggle_pause", "restart", "set_mode"):
             return aiohttp.web.json_response({"ok": False, "error": "Invalid action"})
         target_teams = []
         for t in load_all_team_files():
@@ -3101,6 +3242,7 @@ async def api_team_action(request):
             return aiohttp.web.json_response({"ok": False, "error": "Squad not found"})
 
         affected = 0
+        result_extra = {}
         for t in target_teams:
             accs = t.get("accounts", [])
             if action in ("pause", "resume", "toggle_pause"):
@@ -3119,7 +3261,25 @@ async def api_team_action(request):
                         affected += 1
             elif action == "restart":
                 affected += _restart_team_accounts(t)
-        return aiohttp.web.json_response({"ok": True, "affected": affected})
+            elif action == "set_mode":
+                mode = _clean_mode(body.get("mode", DEFAULT_MODE))
+                gid = str(t.get("group_id") or t.get("clan_id") or "")
+                res = br_engine.request_mode_switch(gid, mode=mode)
+                if not res.get("ok"):
+                    return aiohttp.web.json_response(res)
+                # persist the choice so it survives a restart
+                try:
+                    _update_team_file_mode(gid, mode)
+                except Exception:
+                    pass
+                bot_state.log(
+                    f"[MODE] {s['username']} queued {MATCH_MODES[mode]['label']} for squad #{gid} "
+                    f"(applies from the next match)", "info")
+                affected += 1
+                result_extra = {"mode": mode, "mode_label": MATCH_MODES[mode]["label"], "queued": True}
+        resp = {"ok": True, "affected": affected}
+        resp.update(result_extra)
+        return aiohttp.web.json_response(resp)
     except Exception as e:
         return aiohttp.web.json_response({"ok": False, "error": str(e)})
 
@@ -3891,6 +4051,7 @@ def create_web_app() -> aiohttp.web.Application:
     # REST APIs
     app.router.add_get("/api/ping", api_ping)
     app.router.add_get("/api/regions", api_regions)
+    app.router.add_get("/api/launch_options", api_launch_options)
     app.router.add_get("/api/stats", api_stats)
     app.router.add_get("/api/state", api_state)
     app.router.add_get("/api/progress", api_progress)
