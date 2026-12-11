@@ -45,7 +45,8 @@ IV = b"1" * 16
 
 def test_catalogues():
     print("\n[1] mode / environment catalogues")
-    check("app has BR_RANKED + CS_RANKED", set(A.MATCH_MODES) == {"BR_RANKED", "CS_RANKED"})
+    check("app has BR_RANKED + CS_RANKED + CS_NORMAL",
+          set(A.MATCH_MODES) == {"BR_RANKED", "CS_RANKED", "CS_NORMAL"})
     check("engine catalogue matches app", set(E.MATCH_MODES) == set(A.MATCH_MODES))
     check("BR ids are (1,1,0)", A.MATCH_MODES["BR_RANKED"]["mode_id"] == 1
           and A.MATCH_MODES["BR_RANKED"]["match_mode"] == 1
@@ -53,6 +54,14 @@ def test_catalogues():
     check("CS ids are (1,2,1)", A.MATCH_MODES["CS_RANKED"]["mode_id"] == 1
           and A.MATCH_MODES["CS_RANKED"]["match_mode"] == 2
           and A.MATCH_MODES["CS_RANKED"]["cs_flag"] == 1)
+    check("CS_NORMAL ids are (15,1,1)", A.MATCH_MODES["CS_NORMAL"]["mode_id"] == 15
+          and A.MATCH_MODES["CS_NORMAL"]["match_mode"] == 1
+          and A.MATCH_MODES["CS_NORMAL"]["cs_flag"] == 1)
+    check("CS_NORMAL label distinct from CS Ranked",
+          A.MATCH_MODES["CS_NORMAL"]["label"] != A.MATCH_MODES["CS_RANKED"]["label"]
+          and A.MATCH_MODES["CS_NORMAL"]["label"] == "Normal Clash Squad")
+    check("mode_id tuples unique across the three modes",
+          len({(v["mode_id"], v["match_mode"], v["cs_flag"]) for v in A.MATCH_MODES.values()}) == 3)
     check("default mode is BR_RANKED", A.DEFAULT_MODE == "BR_RANKED" == E.DEFAULT_MODE)
     check("environments are mobile/tablet/emulator",
           set(A.PLAYER_ENVS) == {"mobile", "tablet", "emulator"} == set(E.PLAYER_ENVS))
@@ -62,6 +71,11 @@ def test_catalogues():
 def test_validation():
     print("\n[2] input validation")
     check("_clean_mode('cs_ranked') -> CS_RANKED", A._clean_mode("cs_ranked") == "CS_RANKED")
+    check("_clean_mode('cs_normal') -> CS_NORMAL (no silent coercion)",
+          A._clean_mode("cs_normal") == "CS_NORMAL")
+    check("_clean_mode never maps CS_NORMAL onto CS_RANKED",
+          A._clean_mode("CS_NORMAL") != "CS_RANKED")
+    check("is_supported_mode accepts CS_NORMAL", A.is_supported_mode("CS_NORMAL"))
     check("_clean_mode('HACK') falls back", A._clean_mode("HACK") == "BR_RANKED")
     check("_clean_mode(None) falls back", A._clean_mode(None) == "BR_RANKED")
     check("_clean_env('EMULATOR') -> emulator", A._clean_env("EMULATOR") == "emulator")
@@ -82,6 +96,16 @@ def test_packets():
     cs_join = E.jxe_br_join_match(1, "9", KEY, IV, region="SG", **{k: cs[k] for k in ("mode_id", "match_mode", "cs_flag")})
     check("join_match packets differ BR vs CS", br_join != cs_join)
     check("engine mode_ids agrees with app", E.mode_ids("CS_RANKED") == (cs["mode_id"], cs["match_mode"], cs["cs_flag"]))
+    csn = A.MATCH_MODES["CS_NORMAL"]
+    csn_pkt = E.jxe_br_create_team(KEY, IV, region="SG", **{k: csn[k] for k in ("mode_id", "match_mode", "cs_flag")})
+    csn_join = E.jxe_br_join_match(1, "9", KEY, IV, region="SG", **{k: csn[k] for k in ("mode_id", "match_mode", "cs_flag")})
+    check("create_team CS_NORMAL differs from BR", csn_pkt != br_pkt)
+    check("create_team CS_NORMAL differs from CS_RANKED", csn_pkt != cs_pkt)
+    check("join_match CS_NORMAL differs from BR and CS_RANKED",
+          csn_join != br_join and csn_join != cs_join)
+    check("engine mode_ids CS_NORMAL == (15,1,1)", E.mode_ids("CS_NORMAL") == (15, 1, 1))
+    check("CS_NORMAL mode_id is never BR_MODE_ID",
+          E.MATCH_MODES["CS_NORMAL"]["mode_id"] != E.BR_MODE_ID)
 
 
 def test_devices():
@@ -139,6 +163,12 @@ async def _launch_through_http():
             out["bad"] = await r.json()
         await asyncio.sleep(0.4)
         out["seen_fallback"] = dict(seen)
+        async with s.post(base + "/api/user/start_guild",
+                          json={"guild_id": "555000113", "count": 1, "region": "SG",
+                                "mode": "CS_NORMAL", "env": "mobile"}) as r:
+            out["launch_csn"] = await r.json()
+        await asyncio.sleep(0.4)
+        out["seen_csn"] = dict(seen)
     await runner.cleanup()
     return out
 
@@ -148,7 +178,8 @@ def test_http():
     o = asyncio.run(_launch_through_http())
     opts = o["options"]
     check("/api/launch_options ok", opts.get("ok") is True)
-    check("modes list has 2 entries", [m["id"] for m in opts["modes"]] == ["BR_RANKED", "CS_RANKED"])
+    check("modes list has 3 entries incl CS_NORMAL",
+          [m["id"] for m in opts["modes"]] == ["BR_RANKED", "CS_RANKED", "CS_NORMAL"])
     check("environments list has 3 entries",
           [e["id"] for e in opts["environments"]] == ["emulator", "tablet", "mobile"])
     check("regions list still has 10 incl SG", len(opts["regions"]) == 10 and "SG" in opts["regions"])
@@ -160,6 +191,10 @@ def test_http():
     check("worker received emulator", o["seen"].get("env") == "emulator", str(o["seen"]))
     check("unknown mode/env sanitised", o["seen_fallback"].get("mode") == "BR_RANKED"
           and o["seen_fallback"].get("env") == "mobile", str(o["seen_fallback"]))
+    check("start_guild accepted CS_NORMAL", o["launch_csn"].get("ok") is True, str(o["launch_csn"]))
+    check("start_guild echoes CS_NORMAL", o["launch_csn"].get("mode") == "CS_NORMAL")
+    check("worker received CS_NORMAL uncoerced",
+          o["seen_csn"].get("mode") == "CS_NORMAL", str(o["seen_csn"]))
 
 
 def test_storage_and_markup():
@@ -172,9 +207,21 @@ def test_storage_and_markup():
     check("team file stores env", data.get("env") == "emulator")
     path.unlink(missing_ok=True)
 
+    gid2 = A.save_team_file("999888776", "SG", [{"uid": "2", "password": "y"}],
+                            mode="CS_NORMAL", player_env="mobile")
+    path2 = ROOT / "teams" / f"group_{gid2}.json"
+    data2 = json.loads(path2.read_text(encoding="utf-8"))
+    check("team file stores CS_NORMAL uncoerced", data2.get("mode") == "CS_NORMAL")
+    path2.unlink(missing_ok=True)
+
     dash = (ROOT / "templates" / "dashboard.html").read_text(encoding="utf-8")
     check("dashboard has #g-mode select", 'id="g-mode"' in dash)
     check("dashboard offers CS Ranked option", 'value="CS_RANKED"' in dash)
+    check("dashboard offers Normal Clash Squad option", 'value="CS_NORMAL"' in dash)
+    check("dashboard labels CS_NORMAL distinctly",
+          '"CS_NORMAL": "Normal Clash Squad"' in dash)
+    check("dashboard squad badge distinguishes CS NORMAL",
+          '"CS NORMAL"' in dash)
     check("dashboard has environment toggle", 'id="g-env-toggle"' in dash)
     check("toggle exposes all 3 envs",
           all(f'data-env="{e}"' in dash for e in ("mobile", "tablet", "emulator")))

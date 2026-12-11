@@ -1756,6 +1756,7 @@ html,body{max-width:100%;overflow-x:hidden}
                     <select id="g-mode">
                         <option value="BR_RANKED" selected>BR Ranked</option>
                         <option value="CS_RANKED">CS Ranked</option>
+                        <option value="CS_NORMAL">Normal Clash Squad</option>
                     </select></div>
                 <div class="field"><label><i class="fa-solid fa-users"></i>Clan ID</label>
                     <input id="g-clan" type="text" placeholder="Enter guild ID (e.g. 3101807266)" inputmode="numeric"></div>
@@ -1967,10 +1968,19 @@ function esc(s){return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").
 function escAttr(s){return esc(s);}
 
 /* ---- HAZU: match mode + player environment ---- */
+const HZ_MODES = ["BR_RANKED", "CS_RANKED", "CS_NORMAL"];
+const HZ_MODE_LABELS = {"BR_RANKED": "BR Ranked", "CS_RANKED": "CS Ranked", "CS_NORMAL": "Normal Clash Squad"};
 function queueSquadMode(groupId, btn){
-    const isCs = String((btn && btn.innerText) || "").toLowerCase().indexOf("cs") >= 0;
-    const next = isCs ? "BR_RANKED" : "CS_RANKED";
-    const label = next === "CS_RANKED" ? "CS Ranked" : "BR Ranked";
+    let cur = String((btn && btn.dataset && btn.dataset.mode) || "").toUpperCase();
+    if (HZ_MODES.indexOf(cur) < 0){
+        const txt = String((btn && btn.innerText) || "");
+        cur = "BR_RANKED";
+        for (let i = 0; i < HZ_MODES.length; i++){
+            if (txt.indexOf(HZ_MODE_LABELS[HZ_MODES[i]]) >= 0){ cur = HZ_MODES[i]; break; }
+        }
+    }
+    const next = HZ_MODES[(HZ_MODES.indexOf(cur) + 1) % HZ_MODES.length];
+    const label = HZ_MODE_LABELS[next];
     if (typeof toast === "function") toast(`Queued ${label} for squad #${groupId} — applies from the next match`, "info");
     fetch("/api/team/action", {
         method: "POST", headers: {"Content-Type": "application/json"},
@@ -1985,7 +1995,7 @@ function queueSquadMode(groupId, btn){
 function _hzGetMode(){
     const el = document.getElementById("g-mode");
     const v = el ? String(el.value || "").toUpperCase() : "BR_RANKED";
-    return (v === "CS_RANKED") ? "CS_RANKED" : "BR_RANKED";
+    return (HZ_MODES.indexOf(v) >= 0) ? v : "BR_RANKED";
 }
 function _hzGetEnv(){
     const btn = document.querySelector("#g-env-toggle .hz-env-btn.active");
@@ -2001,9 +2011,9 @@ function _hzSetEnv(env){
 }
 function _hzRestoreChoices(){
     try{
-        const m = localStorage.getItem("hazu_mode");
+        const m = String(localStorage.getItem("hazu_mode") || "").toUpperCase();
         const el = document.getElementById("g-mode");
-        if (m && el) el.value = (m === "CS_RANKED") ? "CS_RANKED" : "BR_RANKED";
+        if (m && el && HZ_MODES.indexOf(m) >= 0) el.value = m;
         const e = localStorage.getItem("hazu_env");
         if (e) _hzSetEnv(e);
     }catch(_){}
@@ -2665,7 +2675,7 @@ function renderGuildCard(team, accs, logs, statsData){
             <div class="gc-head-l">
                 <span class="gc-sq-id">Squad #${esc(groupId)}</span>
                 <span class="gc-subdot"><b>${esc(region)}</b>·<span>${totalBots} bots</span></span>
-                <button type="button" class="ch-pill mode hz-mode-switch" title="Switch this squad's match mode — the change is queued and applied at the next match" onclick="queueSquadMode('${sqKey}', this)">${esc(team.mode_label || (team.mode === "CS_RANKED" ? "CS Ranked" : "BR Ranked"))}${(team.mode_state && team.mode_state.pending) ? `<i class="fa-solid fa-clock"></i>` : `<i class="fa-solid fa-repeat"></i>`}</button>${(team.mode_state && team.mode_state.pending) ? `<span class="ch-pill pending" title="Queued mode">${esc(team.mode_state.pending_label || team.mode_state.pending)} <i class="fa-solid fa-arrow-right"></i> next match</span>` : ""}
+                <button type="button" class="ch-pill mode hz-mode-switch" title="Switch this squad's match mode — the change is queued and applied at the next match" onclick="queueSquadMode('${sqKey}', this)" data-mode="${escAttr(team.mode || "BR_RANKED")}">${esc(team.mode_label || (team.mode === "CS_RANKED" ? "CS Ranked" : team.mode === "CS_NORMAL" ? "Normal Clash Squad" : "BR Ranked"))}${(team.mode_state && team.mode_state.pending) ? `<i class="fa-solid fa-clock"></i>` : `<i class="fa-solid fa-repeat"></i>`}</button>${(team.mode_state && team.mode_state.pending) ? `<span class="ch-pill pending" title="Queued mode">${esc(team.mode_state.pending_label || team.mode_state.pending)} <i class="fa-solid fa-arrow-right"></i> next match</span>` : ""}
                 <span class="ch-pill env ${String(team.env || "mobile") === "emulator" ? "emu" : ""}">${esc(team.env_label || ({mobile:"Mobile",tablet:"Tablet",emulator:"Emulator"}[String(team.env || "mobile")]) || "Mobile")}</span>
             </div>
             <div>${runningBadge}</div>
@@ -2900,7 +2910,7 @@ function showGuildDetails(groupId){
             </div>
             <div class="dtl-kpi">
                 <div class="k">Match Mode / Env</div>
-                <div class="v"><span class="hz-mode-badge">${team.mode === "CS_RANKED" ? "CS RANKED" : "BR RANKED"}</span><span class="hz-env-badge ${String(team.env || "mobile") === "emulator" ? "emu" : ""}">${String(team.env || "mobile").toUpperCase()}</span></div>
+                <div class="v"><span class="hz-mode-badge">${team.mode === "CS_RANKED" ? "CS RANKED" : team.mode === "CS_NORMAL" ? "CS NORMAL" : "BR RANKED"}</span><span class="hz-env-badge ${String(team.env || "mobile") === "emulator" ? "emu" : ""}">${String(team.env || "mobile").toUpperCase()}</span></div>
                 <div class="s">Sent with every create-team + join packet</div>
             </div>
             <div class="dtl-kpi">

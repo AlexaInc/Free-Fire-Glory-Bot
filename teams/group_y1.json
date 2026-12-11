@@ -2,9 +2,9 @@
   "clan_id": "y1",
   "region": "BD",
   "group_id": "y1",
-  "mode": "CS_RANKED",
+  "mode": "CS_NORMAL",
   "env": "mobile",
-  "created_at": 1797016695.6575732,
+  "created_at": 1797031793.7372406,
   "accounts": [
     {
       "uid": "8554940354",
@@ -58,5 +58,6 @@
       "aes_ak": "ddf9b5eedfdb7fff1210001002301210",
       "iv_i": "ecc1c6e0ffff7efe3511001004310012"
     }
-  ]
+  ],
+  "mode_updated_at": 1797031917.9571803
 }

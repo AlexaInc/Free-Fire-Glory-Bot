@@ -133,6 +133,10 @@ BR_MAP_ID = 1
 MATCH_MODES = {
     'BR_RANKED': {'mode_id': 1, 'match_mode': 1, 'cs_flag': 0, 'label': 'BR Ranked'},
     'CS_RANKED': {'mode_id': 1, 'match_mode': 2, 'cs_flag': 1, 'label': 'CS Ranked'},
+    # Normal Clash Squad: reference CS bot's queue values (game_mode 15 /
+    # match_mode 1). cs_flag=1 -> CS join + Homer paths only; mode_id 15 is
+    # never BR's game_mode 1, so no BR fallback is possible.
+    'CS_NORMAL': {'mode_id': 15, 'match_mode': 1, 'cs_flag': 1, 'label': 'Normal Clash Squad'},
 }
 DEFAULT_MODE = 'BR_RANKED'
 
@@ -3077,14 +3081,14 @@ class _MatchUDPProtocol(asyncio.DatagramProtocol):
     def error_received(self, exc):
         self.on_err(exc)
 
-async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, account_id, player_region, client_version, key, iv, match_index, on_match_complete=None, bot_uid=None, cs_mode=False):
+async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, account_id, player_region, client_version, key, iv, match_index, on_match_complete=None, bot_uid=None, cs_mode=False, mode_label=''):
     global _LIVE_UDP_GAMES
     _LIVE_UDP_GAMES += 1
     t0 = time.time()
     cs_sm = (CSMatchStateMachine(str(account_id), log=print_info)
              if cs_mode else None)
     if cs_sm is not None:
-        cs_sm.configure_skill(SKILL_HOMER, equipped=True)
+        cs_sm.configure_skill(SKILL_HOMER, equipped=True, mode_label=mode_label)
         print_info(f'[CS] #{match_index} state machine up '
                    f'(skill={SKILL_HOMER} char={102000037})')
     ping_task = anti_task = move_task = tick_task = diag_task = None
@@ -4755,7 +4759,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     bot_state.increment_match_started()
                                 except Exception:
                                     pass
-                                new_match = asyncio.create_task(play_game(server_ip_port, thunder, sharma, udp_key, match_code, effective, current_search_region, client_version, current_key, current_iv, match_index=match_index, on_match_complete=trigger_post_match_refresh, bot_uid=uid_str, cs_mode=bool(_cs_flag)))
+                                new_match = asyncio.create_task(play_game(server_ip_port, thunder, sharma, udp_key, match_code, effective, current_search_region, client_version, current_key, current_iv, match_index=match_index, on_match_complete=trigger_post_match_refresh, bot_uid=uid_str, cs_mode=bool(_cs_flag), mode_label=_mode))
                                 register_match_task(uid_str, new_match)
                                 if current_account_data and current_account_data.get('auth_uid'):
                                     register_match_task(str(current_account_data['auth_uid']), new_match)

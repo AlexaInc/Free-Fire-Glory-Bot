@@ -161,6 +161,12 @@ DEFAULT_REGION = "BD"
 MATCH_MODES = {
     "BR_RANKED": {"label": "BR Ranked", "short": "BR", "mode_id": 1, "match_mode": 1, "cs_flag": 0},
     "CS_RANKED": {"label": "CS Ranked", "short": "CS", "mode_id": 1, "match_mode": 2, "cs_flag": 1},
+    # Normal Clash Squad — distinct queue: game_mode=15 / match_mode=1 are the
+    # reference CS bot's create-squad values (br_create_squad_pkt field3=15,
+    # field13=1; join defaults gm=15/mm=1). cs_flag=1 keeps the full CS
+    # pipeline (CS join, Homer equip, skill loop) — the BR path (cs_flag=0,
+    # game_mode=1) is unreachable for this mode.
+    "CS_NORMAL": {"label": "Normal Clash Squad", "short": "CSN", "mode_id": 15, "match_mode": 1, "cs_flag": 1},
 }
 DEFAULT_MODE = "BR_RANKED"
 
