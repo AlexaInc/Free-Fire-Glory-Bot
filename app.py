@@ -195,7 +195,9 @@ PLAYER_ENVS = {
         "gpu_version": "OpenGL ES 3.0 (4.5.0)",
         "system_software": "Android OS 12 / API-31 (SP1A.210812.016)",
         "processor_details": "AMD Ryzen 5 5600X 6-Core Processor | 3700 | 12",
-        "screen_width": 2400, "screen_height": 1080, "screen_dpi": "400", "memory": 8192,
+        # Screen pinned to the guest-family value 1666x750 at login-build
+        # time (server check in guest_generator.build_login_and_data_payloads).
+        "screen_width": 1666, "screen_height": 750, "screen_dpi": "400", "memory": 8192,
     },
     "tablet": {
         "label": "Tablet", "short": "TAB",
@@ -203,7 +205,7 @@ PLAYER_ENVS = {
         "gpu_renderer": "Adreno (TM) 730", "gpu_version": "OpenGL ES 3.2",
         "system_software": "Android OS 14 / API-34 (UP1A.231005.007)",
         "processor_details": "ARM64 FP ASIMD AES | 2800 | 8",
-        "screen_width": 2560, "screen_height": 1600, "screen_dpi": "320", "memory": 8192,
+        "screen_width": 1666, "screen_height": 750, "screen_dpi": "320", "memory": 8192,
     },
     "mobile": {
         "label": "Mobile", "short": "PHONE",
@@ -211,7 +213,7 @@ PLAYER_ENVS = {
         "gpu_renderer": "Mali-G52", "gpu_version": "OpenGL ES 3.2 v1.r38p1",
         "system_software": "Android OS 14 / API-34 (UP1A.231005.007)",
         "processor_details": "ARMv7 VFPv3 NEON | 2002 | 8",
-        "screen_width": 1672, "screen_height": 750, "screen_dpi": "338", "memory": 3702,
+        "screen_width": 1666, "screen_height": 750, "screen_dpi": "338", "memory": 3702,
     },
 }
 DEFAULT_ENV = "mobile"
@@ -2323,7 +2325,7 @@ async def account_loop_guest(uid: str, password: str, region_override: Optional[
 # ==================== FOUR-ACCOUNT SQUAD CREATION ====================
 async def create_four_accounts(region: str, clan_id: str, count: int = 4, password_prefix: str = "STR",
                             owner_username: Optional[str] = None, mode: str = DEFAULT_MODE,
-                            player_env: str = DEFAULT_ENV):
+                            player_env: str = DEFAULT_ENV, allow_pool: bool = True):
     bot_state.creating = True
     bot_state.create_progress = []
     bot_state.create_meta = {
@@ -2361,17 +2363,60 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         bot_state.create_meta["stage_text"] = f"Generating accounts · 0 of {count}"
         loop = asyncio.get_running_loop()
 
+        # Pool-first: reuse ACTIVE accounts from accounts.json. Garena
+        # rate-limits (429) guest generation after heavy login churn, while
+        # the pool keeps hundreds of already-verified accounts; their JWTs
+        # are refreshed by the normal login path anyway.
+        accounts = []
+        try:
+            if allow_pool and os.path.exists(ACCOUNTS_FILE):
+                with open(ACCOUNTS_FILE, "r", encoding="utf-8") as _pf:
+                    _pool = json.load(_pf)
+                if isinstance(_pool, list):
+                    _taken = set()
+                    for _k in getattr(bot_state, "account_workers", {}):
+                        _taken.add(str(_k))
+                    try:
+                        for _gf in os.listdir(TEAMS_DIR):
+                            if not _gf.startswith("group_"):
+                                continue
+                            try:
+                                with open(os.path.join(TEAMS_DIR, _gf), "r", encoding="utf-8") as _g:
+                                    _ga = json.load(_g)
+                                for _rec in (_ga.get("accounts") or []):
+                                    _taken.add(str(_rec.get("uid") or ""))
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                    _free = [a for a in _pool
+                             if isinstance(a, dict)
+                             and str(a.get("status", "")).upper() == "ACTIVE"
+                             and str(a.get("region", "")).upper() == str(region).upper()
+                             and str(a.get("uid") or "") not in _taken
+                             and (a.get("jwt_token") or a.get("token"))]
+                    random.shuffle(_free)
+                    if len(_free) >= count:
+                        accounts = _free[:count]
+                        _prog(f"[POOL] Reusing {len(accounts)} existing {region} accounts "
+                              f"(bypasses generation rate limit)")
+        except Exception as _pe:
+            _prog(f"[POOL] pool lookup failed ({_pe}) -> generating new accounts")
+            accounts = []
+
         # Generate accounts via AccountGenerator in executor (Active mode: Level 2, 48 EXP)
-        accounts = await loop.run_in_executor(
-            None,
-            lambda: AccountGenerator.generate_batch(
-                count=count,
-                region=region,
-                prefix="STR",
-                active_mode=True,
-                callback=_prog
+        if not accounts:
+            accounts = await loop.run_in_executor(
+                None,
+                lambda: AccountGenerator.generate_batch(
+                    count=count,
+                    region=region,
+                    prefix="STR",
+                    active_mode=True,
+                    player_env=player_env,
+                    callback=_prog
+                )
             )
-        )
 
         if not accounts:
             _prog("[ERR] Account generation failed. Please try again.")
@@ -2732,7 +2777,8 @@ async def api_create_team(request):
         if bot_state.creating:
             return aiohttp.web.json_response({"ok": False, "error": "Creation already in progress"})
         count = max(1, min(4, count))
-        asyncio.create_task(create_four_accounts(region, clan_id, count, "STR", mode=mode, player_env=player_env))
+        allow_pool = bool(body.get("pool", True))
+        asyncio.create_task(create_four_accounts(region, clan_id, count, "STR", mode=mode, player_env=player_env, allow_pool=allow_pool))
         return aiohttp.web.json_response({"ok": True, "msg": f"Creating {count} HAZU bots for {region}..."})
     except Exception as e:
         return aiohttp.web.json_response({"ok": False, "error": str(e)})
@@ -2826,6 +2872,8 @@ async def api_account_restart(request):
         reg = None
         clan = None
         gid = "default"
+        rmode = None
+        renv = None
         launch_uid = alt_auth
         for a in load_accounts():
             if str(a.get("uid")) in (uid, alt_auth) or str(a.get("account_id")) in (uid, resolved_key):
@@ -2840,6 +2888,8 @@ async def api_account_restart(request):
                         reg = t.get("region")
                         clan = t.get("clan_id")
                         gid = str(t.get("group_id") or t.get("clan_id") or "default")
+                        rmode = t.get("mode")
+                        renv = t.get("env")
                         launch_uid = str(a.get("uid") or launch_uid)
                         break
                 if pwd:
@@ -2850,8 +2900,11 @@ async def api_account_restart(request):
             launch_uid = str(cred.get("auth_uid") or cred.get("uid") or launch_uid)
             reg = reg or cred.get("region")
         if pwd:
+            # keep the squad's mode/env across an account restart, otherwise the
+            # relaunched worker silently reverts to BR_RANKED/mobile
             task = asyncio.create_task(br_engine.account_loop_guest(
-                launch_uid, pwd, region_override=reg, clan_override=clan, group_id=gid
+                launch_uid, pwd, region_override=reg, clan_override=clan, group_id=gid,
+                mode=rmode, player_env=renv
             ))
             bot_state.account_workers[launch_uid] = task
             bot_state.update_status(resolved_key, "CONNECTING", 0)
@@ -3191,6 +3244,8 @@ def _restart_team_accounts(t: dict) -> int:
     reg = str(t.get("region") or "BD").upper()
     clan = str(t.get("clan_id") or "")
     gid = str(t.get("group_id") or clan or "default")
+    t_mode = _clean_mode(t.get("mode"))
+    t_env = _clean_env(t.get("env"))
     affected = 0
     for a in t.get("accounts", []):
         u = str(a.get("uid") or "")
@@ -3212,12 +3267,13 @@ def _restart_team_accounts(t: dict) -> int:
                 bot_state.account_workers.pop(k, None)
         if u and pwd:
             task = asyncio.create_task(br_engine.account_loop_guest(
-                u, pwd, region_override=reg, clan_override=clan, group_id=gid
+                u, pwd, region_override=reg, clan_override=clan, group_id=gid,
+                mode=t_mode, player_env=t_env
             ))
             bot_state.account_workers[u] = task
             bot_state.update_status(resolved, "CONNECTING", 0)
             affected += 1
-    bot_state.log(f"[SQUAD] Restarted squad #{gid} ({affected} bots)", "info")
+    bot_state.log(f"[SQUAD] Restarted squad #{gid} ({affected} bots) mode={t_mode} env={t_env}", "info")
     return affected
 
 
@@ -4132,10 +4188,16 @@ async def main():
             gid = team.get("group_id", "default")
             reg = team.get("region", "BD")
             clan = team.get("clan_id", "")
+            # restore the squad's match mode + player environment: without this the
+            # autoloaded workers fell back to BR_RANKED/mobile and an emulator
+            # squad started logging in with a random phone fingerprint after restart
+            team_mode = _clean_mode(team.get("mode"))
+            team_env = _clean_env(team.get("env"))
             for a in team.get("accounts", []):
                 uid = str(a.get("uid"))
                 pwd = str(a.get("password"))
                 if uid and pwd and uid not in bot_state.account_workers:
+                    br_engine.set_account_launch_profile(uid, mode=team_mode, player_env=team_env)
                     ak_val = a.get("aes_ak")
                     if isinstance(ak_val, str) and ak_val:
                         try: ak_val = bytes.fromhex(ak_val)
@@ -4197,9 +4259,11 @@ async def main():
                     )
                     bot_state.update_status(str(cached_entry["account_id"]), "CONNECTING", 0)
 
-                    task = asyncio.create_task(br_engine.account_loop_guest(uid, pwd, region_override=reg, clan_override=clan, group_id=gid))
+                    task = asyncio.create_task(br_engine.account_loop_guest(
+                        uid, pwd, region_override=reg, clan_override=clan, group_id=gid,
+                        mode=team_mode, player_env=team_env))
                     bot_state.account_workers[uid] = task
-                    print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
+                    print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan} | mode={team_mode} env={team_env}")
 
     while True:
         await asyncio.sleep(3600)

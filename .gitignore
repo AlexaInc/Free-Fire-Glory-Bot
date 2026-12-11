@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.claude/
+FFGuildGloryBot-ref/
+account_bd.lock
+*.log
+.venv/
+garena

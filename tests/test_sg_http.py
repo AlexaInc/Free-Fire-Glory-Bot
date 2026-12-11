@@ -30,8 +30,8 @@ app_mod.TEAMS_DIR = str(tmpdir)
 app_mod._invalidate_teams_memo()
 captured = {}
 
-def fake_generate_batch(count=4, region="BD", prefix="STR", active_mode=True, callback=None):
-    captured.update(count=count, region=region, prefix=prefix, active_mode=active_mode)
+def fake_generate_batch(count=4, region="BD", prefix="STR", active_mode=True, player_env="mobile", callback=None):
+    captured.update(count=count, region=region, prefix=prefix, active_mode=active_mode, player_env=player_env)
     return [{
         "uid": f"90000{i}", "password": "STUBPASS", "account_id": f"777000{i}",
         "name": f"HAZU_SG_{['Alpha','Bravo','Charlie','Delta'][i-1]}",

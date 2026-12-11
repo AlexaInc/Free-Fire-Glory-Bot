@@ -110,6 +110,33 @@ USER_AGENTS = [
     "GarenaMSDK/4.0.44(OnePlus CPH2411;Android 13;en;BD;app 1.134.21 2019121229;)",
 ]
 
+# ============ PLAYER ENVIRONMENT PROFILES (mirrors br_engine.PLAYER_ENVS) ============
+# The launch env (mobile / tablet / emulator) has to be applied at *registration*
+# time, not only at br_engine re-login: the JWT issued by MajorLogin during account
+# generation is the one the server remembers, and create_four_accounts pre-seeds the
+# token cache with it. If the profile is only applied later, the account stays
+# classified as whatever device was used to register it (this was Bug B).
+EMULATOR_PROFILE = {
+    'brand': 'Google',
+    'model': 'Google sdk_gphone64_x86_64',
+    'gpu_renderer': 'Android Emulator OpenGL ES Translator (Google SwiftShader)',
+    'gpu_version': 'OpenGL ES 3.0 (4.5.0)',
+    'system_software': 'Android OS 12 / API-31 (SP1A.210812.016)',
+    'processor_details': 'AMD Ryzen 5 5600X 6-Core Processor | 3700 | 12',
+    # Screen is re-pinned to 1666x750 at login-build time (server check, see
+    # build_login_and_data_payloads); kept coherent here for readability.
+    'screen_width': 1666, 'screen_height': 750, 'screen_dpi': '400', 'memory': 8192,
+}
+TABLET_PROFILE = {
+    'brand': 'Samsung', 'model': 'Samsung SM-X700',
+    'gpu_renderer': 'Adreno (TM) 730', 'gpu_version': 'OpenGL ES 3.2',
+    'system_software': 'Android OS 14 / API-34 (UP1A.231005.007)',
+    'processor_details': 'ARM64 FP ASIMD AES | 2800 | 8',
+    'screen_width': 1666, 'screen_height': 750, 'screen_dpi': '320', 'memory': 8192,
+}
+PLAYER_ENVS = {'emulator': EMULATOR_PROFILE, 'tablet': TABLET_PROFILE, 'mobile': None}
+DEFAULT_ENV = 'mobile'
+
 FIELD_22 = bytes.fromhex(
     "47475245010101006d020000b260ee08e1f86b4c57f9c70f86bba26ed5d1436bcf52e142db3249d905eded757764991ca31a8373cdd26eab"
     "91b80f3f1f6f262f4f10b895d7b6937ddba30a27197453890e9da49373f736c679b8254e2f8e1623e91084a5fdd5374fe478ff99e010834553fddeb"
@@ -204,6 +231,21 @@ def decode_protobuf_dict(data: bytes) -> dict:
     return result
 
 
+def _decode_jwt_claims(jwt_token: str) -> dict:
+    """Decode the payload of a Free Fire login JWT (no signature check).
+
+    The claims carry the authoritative game ``account_id`` and the region the
+    server noted the account into (``note_region`` / ``lock_region``).
+    """
+    try:
+        part = str(jwt_token).split(".")[1]
+        part += "=" * (-len(part) % 4)
+        import base64
+        return json.loads(base64.urlsafe_b64decode(part))
+    except Exception:
+        return {}
+
+
 def create_proto(fields: Dict[Any, Any]) -> bytes:
     buf = bytearray()
     for fn in sorted(int(k) for k in fields.keys()):
@@ -236,26 +278,55 @@ _FIELD_102_BYTES = create_proto({8: 3602980918476556118})
 DEVICES_FILE = os.path.join(CURRENT_DIR, "devices.json")
 _FILE_LOCK = threading.Lock()
 
-def _save_device_entry(uid_key: str, device_id: str, client_ip: str, dev_tuple: Optional[Tuple[str, str, str, str]] = None) -> None:
-    model, sys_sw, gpu_r, gpu_v = dev_tuple or random.choice(DEVICES)
-    brand = model.split()[0] if model else "Xiaomi"
+def _save_device_entry(uid_key: str, device_id: str, client_ip: str,
+                       dev_tuple: Optional[Tuple[str, str, str, str]] = None,
+                       env: str = DEFAULT_ENV,
+                       profile: Optional[Dict[str, Any]] = None) -> None:
+    """Persist the device fingerprint an account was registered with.
+
+    `profile` (emulator/tablet launch env) wins over `dev_tuple` so devices.json
+    records the SAME device the login payloads claimed — before this, an
+    "emulator" squad still wrote a random phone from DEVICES into devices.json.
+    """
+    env = str(env or DEFAULT_ENV).lower()
+    if isinstance(profile, dict) and profile.get("model"):
+        model = str(profile["model"])
+        sys_sw = str(profile.get("system_software") or "")
+        gpu_r = str(profile.get("gpu_renderer") or "")
+        gpu_v = str(profile.get("gpu_version") or "")
+        brand = str(profile.get("brand") or "").split()[0] if profile.get("brand") else model.split()[0]
+    else:
+        model, sys_sw, gpu_r, gpu_v = dev_tuple or random.choice(DEVICES)
+        brand = model.split()[0] if model else "Xiaomi"
+        env = "mobile"   # no full profile -> the entry is a plain phone fingerprint
+    entry = {
+        "unique_device_id": device_id,
+        "client_ip": client_ip,
+        "brand": brand,
+        "model": model,
+        "gpu_renderer": gpu_r,
+        "gpu_version": gpu_v,
+        "system_software": sys_sw,
+        "env": env,
+    }
+    if isinstance(profile, dict):
+        for k in ("processor_details", "screen_width", "screen_height", "screen_dpi", "memory"):
+            if profile.get(k) is not None:
+                entry[k] = profile[k]
+        entry["emu"] = env == "emulator"
     with _FILE_LOCK:
         try:
             devs = {}
             if os.path.exists(DEVICES_FILE):
-                with open(DEVICES_FILE, "r", encoding="utf-8") as f:
-                    d = json.load(f)
-                    if isinstance(d, dict):
-                        devs = d
-            devs[str(uid_key)] = {
-                "unique_device_id": device_id,
-                "client_ip": client_ip,
-                "brand": brand,
-                "model": model,
-                "gpu_renderer": gpu_r,
-                "gpu_version": gpu_v,
-                "system_software": sys_sw,
-            }
+                try:
+                    with open(DEVICES_FILE, "r", encoding="utf-8") as f:
+                        d = json.load(f)
+                        if isinstance(d, dict):
+                            devs = d
+                except Exception:
+                    # empty/corrupt devices.json must not wedge saving forever
+                    devs = {}
+            devs[str(uid_key)] = entry
             tmp = DEVICES_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(devs, f, indent=2)
@@ -374,10 +445,37 @@ def build_login_and_data_payloads(
     major_login[91] = area_state
     major_login[107] = _VERCFG_SIGN_CACHE.get(reg_upper, DEFAULT_VERCFG_SIGN)
     if isinstance(device_profile, dict):
+        # Apply EVERY hardware field the profile provides. Previously only
+        # OS/GPU/model were copied, so an "emulator" registration still claimed
+        # the base profile's ARM CPU, screen and RAM — an internally
+        # inconsistent fingerprint the server classifies as mobile.
         if device_profile.get("system_software"): major_login[8] = str(device_profile["system_software"])
+        if device_profile.get("screen_width"):
+            try: major_login[12] = int(device_profile["screen_width"])
+            except Exception: pass
+        if device_profile.get("screen_height"):
+            try: major_login[13] = int(device_profile["screen_height"])
+            except Exception: pass
+        if device_profile.get("screen_dpi"): major_login[14] = str(device_profile["screen_dpi"])
+        if device_profile.get("processor_details"): major_login[15] = str(device_profile["processor_details"])
+        if device_profile.get("memory"):
+            try: major_login[16] = int(device_profile["memory"])
+            except Exception: pass
         if device_profile.get("gpu_renderer"): major_login[17] = str(device_profile["gpu_renderer"])
         if device_profile.get("gpu_version"): major_login[18] = str(device_profile["gpu_version"])
-        if device_profile.get("model"): major_login[25] = str(device_profile["model"])
+        if device_profile.get("model"):
+            br = str(device_profile.get("brand") or "").strip()
+            md = str(device_profile["model"]).strip()
+            major_login[25] = md if not br or md.lower().startswith(br.lower()) else f"{br} {md}"
+    # Server-side screen consistency check (verified live 2026-12-11, ~25
+    # production probes): this payload family (guest registration + app
+    # re-login) is accepted ONLY with the exact screen 1666x750 — every other
+    # pair tested (1667/1668/1672x750, 1920x1080, 1080x2400, ...) was
+    # rejected with BR_AUTH_ABNORMAL_GAME_CLIENT. The value appears to be
+    # cross-checked against the static MajorRegister device blob (FIELD_22),
+    # so the pin overrides whatever screen an env profile carries.
+    major_login[12] = 1666
+    major_login[13] = 750
     major_login.update({
         3:   now_str_val,
         4:   "free fire",
@@ -412,6 +510,17 @@ def build_login_and_data_payloads(
         100: plat_str,
         102: _FIELD_102_BYTES,
     })
+
+    # CPU-architecture coherence, same rule br_engine._build_real_login_fields uses:
+    # when a full device profile supplies the processor string, the lib-path/arch
+    # fields must follow it (an AMD/Intel profile must not claim an ARM64 library).
+    # Mobile-only dev tuples carry no processor_details -> behaviour unchanged.
+    if isinstance(device_profile, dict) and device_profile.get("processor_details"):
+        is_arm64 = "ARM64" in str(major_login.get(15, "")).upper()
+        major_login[73] = 3 if is_arm64 else 2
+        major_login[79] = 2 if is_arm64 else 1
+        major_login[81] = "64" if is_arm64 else "32"
+        major_login[74] = "/data/app/com.dts.freefireth-cXks8_q21Wm61sLpm1Mwkw==/lib/" + ("arm64" if is_arm64 else "arm")
 
     get_login_data = dict(major_login)
     get_login_data[99] = "0"
@@ -679,6 +788,79 @@ class GarenaClient:
         except Exception:
             return False
 
+    # ------------------------------------------------------------------ #
+    # Homer auto-equip (character + active skill in Preset 1).
+    # Flow and payloads byte-for-byte from the public reference
+    # (projectgtp/FFGuildGloryBot homer_auto_equip.py / homer_source.py):
+    #   1) GiveAccountNewbieRoles  pb{1:1}          — grants newbie roles
+    #      (Homer unlock for fresh accounts)
+    #   2) SelectPresetLoadout     Homer character 102000037 with active
+    #      skill slot {3: 5506} (Senses Shockwave) in PRESET 1
+    # Both post to the clientbp host with the standard Bearer/ReleaseVersion
+    # headers; payload AES-CBC like every other client call.
+    # ------------------------------------------------------------------ #
+    HOMER_CHARACTER = 102000037
+    SKILL_HOMOR = 5506
+
+    def _post_clientbp(self, jwt_token: str, server_url: str,
+                       release_version: str, endpoint: str,
+                       payload: bytes) -> bool:
+        base = (server_url or "https://clientbp.ppmainecoonghj.com").rstrip("/")
+        url = f"{base}/{endpoint}"
+        hdrs = {
+            "User-Agent": f"UnityPlayer/{Config.UNITY_VERSION} (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
+            "Accept": "*/*",
+            "Accept-Encoding": "deflate, gzip",
+            "Authorization": f"Bearer {jwt_token}",
+            "X-GA": "v1 1",
+            "X-GA-SV": str(int(time.time())),
+            "ReleaseVersion": str(release_version),
+            "Content-Type": "application/x-www-form-urlencoded",
+            "X-Unity-Version": Config.UNITY_VERSION,
+        }
+        try:
+            r = self.session.post(url, headers=hdrs, data=payload, verify=False, timeout=8)
+            return r.status_code == 200
+        except Exception:
+            return False
+
+    def give_account_newbie_roles(self, jwt_token: str, server_url: str,
+                                  release_version: str) -> bool:
+        cipher = AES.new(Config.AES_KEY, AES.MODE_CBC, Config.AES_IV)
+        payload = cipher.encrypt(pad(create_proto({1: 1}), AES.block_size))
+        return self._post_clientbp(jwt_token, server_url, release_version,
+                                   "GiveAccountNewbieRoles", payload)
+
+    def homer_preset_fields(self) -> Dict[Any, Any]:
+        """Exact SelectPresetLoadout fields (reference homer_preset_fields)."""
+        return {
+            "1": {"1": self.HOMER_CHARACTER},
+            "2": {"1": self.HOMER_CHARACTER, "2": 50462976,
+                  "3": 414929892933512066, "4": 0},
+            "6": {"1": {"1": 1, "2": self.HOMER_CHARACTER,
+                        "3": {"1": 3, "2": self.SKILL_HOMOR},
+                        "6": "PRESET 1", "7": 1}},
+            "11": 1,
+        }
+
+    def select_preset_homer(self, jwt_token: str, server_url: str,
+                            release_version: str) -> bool:
+        cipher = AES.new(Config.AES_KEY, AES.MODE_CBC, Config.AES_IV)
+        payload = cipher.encrypt(pad(create_proto(self.homer_preset_fields()),
+                                     AES.block_size))
+        return self._post_clientbp(jwt_token, server_url, release_version,
+                                   "SelectPresetLoadout", payload)
+
+    def equip_homer(self, jwt_token: str, server_url: str,
+                    release_version: str) -> bool:
+        """GiveAccountNewbieRoles + SelectPresetLoadout. True only if both OK."""
+        if not jwt_token:
+            return False
+        ok1 = self.give_account_newbie_roles(jwt_token, server_url, release_version)
+        time.sleep(0.4)
+        ok2 = self.select_preset_homer(jwt_token, server_url, release_version)
+        return bool(ok1 and ok2)
+
     def get_login_data(self, payload: bytes, jwt_token: str, server_url: str, release_version: str) -> Optional[Dict[str, Any]]:
         base = server_url.rstrip("/")
         url = f"{base}/GetLoginData"
@@ -746,13 +928,21 @@ class AccountGenerator:
         custom_password: Optional[str] = None,
         output_filename: Optional[str] = None,
         active_mode: bool = True,
+        player_env: str = DEFAULT_ENV,
         callback=None,
     ) -> Optional[Dict[str, Any]]:
         """
         Creates one Free Fire Guest account.
         Defaults to Active mode (active_mode=True) for full OB55 in-game initialization.
+        `player_env` selects the device fingerprint the account is REGISTERED with
+        (mobile/tablet/emulator) — it must match what br_engine later logs in with,
+        otherwise the server keeps the registration-time classification (Bug B).
         """
         api = GarenaClient(session)
+        env = str(player_env or DEFAULT_ENV).strip().lower()
+        if env not in PLAYER_ENVS:
+            env = DEFAULT_ENV
+        env_profile = PLAYER_ENVS.get(env)
 
         def _gd(rj, k):
             if not rj:
@@ -794,15 +984,24 @@ class AccountGenerator:
                 platform = tok.get("platform", 4)
                 client_ip = random.choice(REGIONAL_IPS.get(region.upper(), REGIONAL_IPS["BD"]))
                 device_id = f"Google|{uuid.uuid4()}"
-                dev_tuple = random.choice(DEVICES)
-                dev_prof = {
-                    "model": dev_tuple[0],
-                    "system_software": dev_tuple[1],
-                    "gpu_renderer": dev_tuple[2],
-                    "gpu_version": dev_tuple[3],
-                }
-                _save_device_entry(uid, device_id, client_ip, dev_tuple=dev_tuple)
-                _save_device_entry(open_id, device_id, client_ip, dev_tuple=dev_tuple)
+                if env_profile:
+                    # launch env is emulator/tablet -> register with THAT device,
+                    # not with a random phone from the mobile pool (Bug B)
+                    dev_tuple = (env_profile["model"], env_profile["system_software"],
+                                 env_profile["gpu_renderer"], env_profile["gpu_version"])
+                    dev_prof = dict(env_profile)
+                else:
+                    dev_tuple = random.choice(DEVICES)
+                    dev_prof = {
+                        "model": dev_tuple[0],
+                        "system_software": dev_tuple[1],
+                        "gpu_renderer": dev_tuple[2],
+                        "gpu_version": dev_tuple[3],
+                    }
+                _save_device_entry(uid, device_id, client_ip, dev_tuple=dev_tuple,
+                                   env=env, profile=dev_prof if env_profile else None)
+                _save_device_entry(open_id, device_id, client_ip, dev_tuple=dev_tuple,
+                                   env=env, profile=dev_prof if env_profile else None)
 
                 # 3. Payloads & MajorRegister
                 major_payload, login_payload = build_login_and_data_payloads(
@@ -864,6 +1063,66 @@ class AccountGenerator:
                     continue
                 if region.upper() == "IND" and ("client.ind.freefiremobile.com" in str(server_url_raw) or "ppmainecoonghj.com" in str(server_url_raw)):
                     server_url_raw = "https://clientbp.freefireind.in"
+
+                # The login JWT is authoritative: it carries the game account
+                # id and the region the server noted the account into.
+                # Production occasionally returns an empty field-1 account_id
+                # (observed 2026-12-11): without the fallback the record kept
+                # account_id="" and the worker opened the gateway with the
+                # guest uid -> server kicked it (0b frame) and the squad was
+                # stuck at 3/4 forever.
+                _claims = _decode_jwt_claims(jwt_token)
+                if not account_id and _claims.get("account_id"):
+                    account_id = _claims["account_id"]
+
+                def _wrong_region(cl):
+                    # lock_region is the binding claim when present (good
+                    # accounts carry lock=BD); note_region is the fallback
+                    # (the broken account had lock="" + note=SG).
+                    _lock = str(cl.get("lock_region") or "").upper()
+                    _note = str(cl.get("note_region") or "").upper()
+                    if _lock:
+                        return _lock != region.upper()
+                    if _note:
+                        return _note != region.upper()
+                    # No region binding at all (lock="" and time=0): the
+                    # gateway rejects such sessions with the 0b frame forever
+                    # — treat the registration as broken and retry.
+                    return True
+
+                if _wrong_region(_claims):
+                    # Server locked the account into a different region than
+                    # requested (observed: SG when BD was requested). Ask for
+                    # the right region and re-login once; discard the attempt
+                    # if the server still disagrees.
+                    _seen = str(_claims.get("lock_region") or _claims.get("note_region") or "?").upper()
+                    if callback:
+                        callback(f"[WARN] login locked into {_seen} (wanted {region.upper()}) -> correcting")
+                    try:
+                        api.choose_region(region, jwt_token, login_url, release_v)
+                    except Exception:
+                        pass
+                    for _lr_att in range(2):
+                        mp_r, lp_r = build_login_and_data_payloads(
+                            access_token, open_id, platform, game_version, lang, region, client_ip, device_id=device_id, device_profile=dev_prof
+                        )
+                        res_r = api.major_login(mp_r, login_url, release_v)
+                        if res_r and (("8" in res_r) or (8 in res_r)):
+                            res_json = res_r
+                            login_payload = lp_r
+                            jwt_token = _gd(res_r, 8) or jwt_token
+                            server_url_raw = _gd(res_r, 10) or server_url_raw
+                            account_id = _gd(res_r, 1) or account_id
+                            break
+                        time.sleep(0.01)
+                    _claims = _decode_jwt_claims(jwt_token)
+                    if _wrong_region(_claims):
+                        _seen = str(_claims.get("lock_region") or _claims.get("note_region") or "?").upper()
+                        if callback:
+                            callback(f"[WARN] still locked into {_seen} -> retrying account")
+                        continue
+                    if not account_id and _claims.get("account_id"):
+                        account_id = _claims["account_id"]
 
                 server_time = _gd(res_json, 21)
                 aes_ak = _gd(res_json, 22)
@@ -929,12 +1188,22 @@ class AccountGenerator:
                     except Exception:
                         pass
 
+                    # Homer auto-equip: character 102000037 + active skill
+                    # 5506 in Preset 1 (reference flow; non-fatal on failure —
+                    # the account still works, just without the skill).
+                    try:
+                        _eq = api.equip_homer(jwt_token, server_url_raw, release_v)
+                        print(f"[EQUIP] {uid} Homer equip {'OK' if _eq else 'FAILED'}")
+                    except Exception as _e:
+                        print(f"[EQUIP] {uid} Homer equip error: {_e}")
+
                     record = {
                         "uid": str(uid),
                         "password": password,
                         "account_id": str(account_id or ""),
                         "name": nick,
                         "region": region.upper(),
+                        "player_env": env,
                         "date_created": now_str(),
                         "jwt_token": jwt_token,
                         "server_url": server_url_raw,
@@ -960,6 +1229,7 @@ class AccountGenerator:
                         "account_id": str(account_id or ""),
                         "name": nick,
                         "region": region.upper(),
+                        "player_env": env,
                         "date_created": now_str(),
                         "jwt_token": jwt_token,
                         "server_url": server_url_raw,
@@ -994,10 +1264,13 @@ class AccountGenerator:
         region: str = "BD",
         prefix: str = "STR",
         active_mode: bool = True,
+        player_env: str = DEFAULT_ENV,
         callback=None,
     ) -> List[Dict[str, Any]]:
         """
         Generate multiple accounts concurrently (Default: 4 accounts, JXE prefix, Active mode).
+        `player_env` (mobile/tablet/emulator) is applied to every account's
+        registration fingerprint and stored in devices.json / the account record.
         """
         results: List[Dict[str, Any]] = []
         cb_lock = threading.Lock()
@@ -1007,17 +1280,22 @@ class AccountGenerator:
                 with cb_lock:
                     callback(msg)
 
+        env_label = str(player_env or DEFAULT_ENV).lower()
+        if env_label not in PLAYER_ENVS:
+            env_label = DEFAULT_ENV
         mode_label = "Active" if active_mode else "Non-Active"
-        _emit(f"Initializing JXE {mode_label} Guest Generation ({count} accounts, Region: {region})...")
+        _emit(f"Initializing JXE {mode_label} Guest Generation ({count} accounts, Region: {region}, Env: {env_label})...")
 
         def _worker(idx: int) -> Optional[Dict[str, Any]]:
             _emit(f"[Account {idx}/{count}] Generating guest credentials ({prefix}_)...")
-            acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode, callback=_emit)
+            acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode,
+                                 player_env=env_label, callback=_emit)
             if acc:
                 _emit(f"[OK] [Account {idx}/{count}] Created: {acc.get('name')} | UID: {acc.get('uid')} | Status: {acc.get('status')}")
                 return acc
             _emit(f"[WARN] [Account {idx}/{count}] Generation failed, retrying...")
-            retry_acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode, callback=_emit)
+            retry_acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode,
+                                       player_env=env_label, callback=_emit)
             if retry_acc:
                 _emit(f"[OK] [Account {idx}/{count}] Created: {retry_acc.get('name')} | UID: {retry_acc.get('uid')}")
                 return retry_acc

@@ -93,8 +93,9 @@ tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="hazu-sg-teams-"))
 app.TEAMS_DIR = str(tmpdir)                      # keep the repo clean
 captured = {"gen_kwargs": None, "workers": [], "team_file": None}
 
-def fake_generate_batch(count=4, region="BD", prefix="STR", active_mode=True, callback=None):
-    captured["gen_kwargs"] = {"count": count, "region": region, "prefix": prefix, "active_mode": active_mode}
+def fake_generate_batch(count=4, region="BD", prefix="STR", active_mode=True, player_env="mobile", callback=None):
+    captured["gen_kwargs"] = {"count": count, "region": region, "prefix": prefix,
+                              "active_mode": active_mode, "player_env": player_env}
     out = []
     for i in range(1, count + 1):
         if callback:
