@@ -2633,21 +2633,26 @@ def _sync_decode_packet(packet, key, mask=None, needed_cmds=None):
 async def decode_packet(packet, key, mask=None):
     return _sync_decode_packet(packet, key, mask=mask)
 
-async def build_match_startup_packets(token, udp_key, match_code, account_id, block_val, server_ip='', region='ID', client_version='1.132.21', client_version_code='2019121229', access_token='', mode_id=BR_MODE_ID, map_id=BR_MAP_ID, client_launch_ticks=None):
+async def build_match_startup_packets(token, udp_key, match_code, account_id, block_val, server_ip='', region='ID', client_version='1.132.21', client_version_code='2019118527', access_token='', mode_id=BR_MODE_ID, map_id=BR_MAP_ID):
     token = token.strip()
     udp_key = bytes.fromhex(udp_key)
-    match_code = [int(ch) for ch in str(match_code).strip()]
+    # Header layout = the match-code digits (REF builds prepare/post with the
+    # match code itself as the field order; a digit outside 0..4 falls back
+    # to [0,1,3,4] inside _safe_layout, as before).
+    match_code = str(match_code).strip()
     thunder_jwt = token[:660] if len(token) > 660 else token
     sharma_jwt = token[660:] if len(token) > 660 else ''
     eth = thunder_jwt.encode() if isinstance(thunder_jwt, str) else thunder_jwt
     esh = sharma_jwt.encode() if isinstance(sharma_jwt, str) else sharma_jwt
     garena420 = _sync_has_ssan_zig(len(eth)) + eth
     reg = str(region).upper() if region else 'ID'
-    if client_launch_ticks is None:
-        client_launch_ticks = int((time.time() - random.uniform(25.0, 90.0)) * 10000000) + 621355968000000000
-    csoversea_block = bytes.fromhex('ca0163736f7665727365612e7374726f6e67686f6c642e66726565666972656d6f62696c652e636f6d3b302e302e302e303b33342e3132362e37362e34353b33342e38372e3137372e31343b33342e38372e3137302e3233303b33352e3138352e3138332e3537000000000000010000000000000000000000000100000000000100000000030200') + _sync_has_ssan_zig(int(client_launch_ticks)) + b'\x02\x00'
-    mid = bytes.fromhex('0000000001010101030101') + _sync_has_ssan_zig(len(reg)) + reg.encode()
-    mid += bytes.fromhex('0001030001000004')
+    # Byte-identical to REF nggl_build_match_startup_packets (classic BR):
+    # inherited legacy csoversea bytes + match-type byte (1=classic).
+    # REF explicitly keeps these bytes intact — no invented launch ticks.
+    csoversea_block = bytes.fromhex('ca0163736f7665727365612e7374726f6e67686f6c642e66726565666972656d6f62696c652e636f6d3b302e302e302e303b33342e3132362e37362e34353b33342e38372e3137372e31343b33342e38372e3137302e3233303b33352e3138352e3138332e353700000000000001000000000000000000000000010000080000010000000000')
+    csoversea_block += bytes((1, 0)) + bytes.fromhex('a8a2d7bebd8d8bdf110200')
+    mid = bytes.fromhex('0000000001000102030101') + _sync_has_ssan_zig(len(reg)) + reg.encode()
+    mid += bytes.fromhex('0001030003000004')
     mid += _sync_has_ssan_zig(len(client_version)) + client_version.encode()
     mid += _sync_has_ssan_zig(len(client_version_code)) + client_version_code.encode()
     mid += csoversea_block

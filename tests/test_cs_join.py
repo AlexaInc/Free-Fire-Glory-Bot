@@ -161,20 +161,19 @@ br_thunder, br_sharma = asyncio.run(E.build_match_startup_packets(
     client_version_code="2019121229", access_token="ACCTOK",
     mode_id=1, map_id=1))
 check("br_thunder_is_str", isinstance(br_thunder, str))
-# Characterization of the EXISTING BR wire behavior: the BR builder passes a
-# list to _safe_layout, whose str(list) parse fails and falls back to the
-# canonical layout [0,1,3,4]. That is the format the server has proven to
-# accept for BR joins — do not "fix" it here; this test pins it so a change
-# is noticed.
+# Layout parity with REF: _safe_layout still falls back to [0,1,3,4] for a
+# LIST input (pinned below so a change is noticed), but the BR builder now
+# passes the match code as a digit STRING, so the header layout is the match
+# code itself — byte-identical to REF nggl_build_match_startup_packets.
 check("br_layout_fallback_pinned",
       E._safe_layout([int(c) for c in match_code]) == [0, 1, 3, 4])
 d447 = E._sync_decode_packet(bytes.fromhex(br_thunder), bytes.fromhex(key_hex),
-                             "0134")  # layout the BR builder actually used
+                             match_code)  # match-code-digit layout (REF parity)
 check("br_thunder_cmd_447", d447.get('cmd') == 447, "cmd=%s" % d447.get('cmd'))
 check("br_thunder_token_head",
       d447.get('content') == _ref_zigzag_str(long_token[:660]))
 d448 = E._sync_decode_packet(bytes.fromhex(br_sharma), bytes.fromhex(key_hex),
-                             "0134")
+                             match_code)
 check("br_sharma_cmd_448", d448.get('cmd') == 448, "cmd=%s" % d448.get('cmd'))
 # Layout [0,1,3,4] has no orderId field, so it does not appear on the wire.
 check("br_sharma_oid_absent_or_1", d448.get('orderId') in (None, 1),
