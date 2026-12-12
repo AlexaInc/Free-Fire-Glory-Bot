@@ -291,3 +291,22 @@ file**, so all-rights-reserved; no code adopted):
   suspected cooldown (spam), race the same accounts' sessions with the running
   process, and its repo has no license. Squad was paused instead at19:32:40
   (`/api/team/action pause`,4 affected) — invite traffic0 since, sessions alive.
+
+## 18. Leader-swap discriminator — wall is group-wide, not leader-specific (2026-12-12 19:46)
+
+**Experiment (deterministic, zero invite spam beyond the bounded loop):** team file reduced to {473, 548} → leader becomes the second-smallest uid = **19408740922 (40922)** (2327/473 excluded), fresh squad formation by a different account.
+
+**Result:**
+
+| | leader 2327 (na-899pair/pair2) | leader 40922 (this test) |
+|---|---|---|
+| create reply | cmd41 ×16, then cmd40 ×17 | cmd40 (19:46:24), cmd41 (19:51:52) |
+| reply shape | len23 `050000001208…100520292a0618…d906` | len23 `…100520282a0618…d906` / `…2029…` |
+| invite reply | `{3:2}` (+`{3:7}` later) | `{3:2}` AND `{3:7}` (both) |
+| member 548 05-frames | **0** | **0** |
+| TEAM-IN | 0 | 0 |
+
+- `f5={3:ts}` values observed: 1797270948 / …953 / …955 / …959 → all ≈ **2026-12-14 17:55:48–59**, varying per (account, cmd) pair with ±5s jitter — NOT a per-create TTL, NOT any account's token expiry (NA tokens expire 12-12 21:44, decoded from JWT), NOT the group-id clock. Origin UNKNOWN (recorded, not guessed).
+- **Conclusion:** swapping the leader does not lift the wall → the stale-room/stuck-leader hypothesis is REFUTED. The blocking condition is **shared at squad/group scope (or wider)** across all three NA accounts. Client bytes are unchanged from the working state (§15), so the divergence is server-side state reached after match#2's close (18:10:51), with parity's formation (§15 counter-example) as the standing contradiction (residual factor: GS frames / 3-vs-4 squad / match-server difference — unresolved).
+
+**Current state:** squad restored to original 4-account file (guard → squad of 3, banned 613 excluded), process `hazu-bot-live-na-squad3` **PAUSED with 0 invites sent** (anti-spam). Next decisive step identified: extract the client's error legend for gateway codes 40/41/43 and the `{3:2}`/`{3:7}`/`{3:5}` semantics from the decompile (libil2cpp strings + handler code), which should reveal the exact blocking condition and any "leave room" operation.
