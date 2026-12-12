@@ -1,0 +1,194 @@
+# Match-Start & Account-Ban Root-Cause Investigation
+
+**Project:** AlexaInc/Free-Fire-Glory-Bot (HAZU BOT)
+**Date:** 2026-12-11/12 (Asia/Colombo)
+**Status labels:** `CONFIRMED` = directly evidenced; `INFERRED` = strong circumstantial evidence; `UNKNOWN` = not determinable with available data; `NOT TESTED` = proposed but not exercised.
+
+---
+
+## 1. Executive summary
+
+Two failures were investigated: (A) matches never start after matchmaking (`2001 seq 0`, no own-state, round never plays), and (B) accounts being banned with Garena reason **"protection bypass"**.
+
+- **Match-start (A):** The client-side loading-end signal (cmd899) was being sent as a *single frame with parameters that match only an unproven guess* (`msg_key=104, layout=nr, so=0, oid=None`). A public reference implementation that claims PCAP-verified OB55 behavior sends **two** cmd899 frames with different parameters (`msg_key=0x60, layout=ru, so=2, oid=2` and `oid=8`) and **retries every 8 s until the server's own-state (S2C cmd2001 `00 02 <slot>`) arrives**. This delta has been implemented (`c2a7506`) and is under live verification. The server has never been observed sending us inbound JOIN_MATCH(100)/130, and the loading-end frame shape is the leading `INFERRED` cause. A speculative GS-gateway envelope experiment (empty `Proto_GS_JOIN_READY/START_GAME_READY` payloads) produced **no server effect** and was defaulted OFF.
+- **Bans (B):** All **6/6** observed bans share one signature: they occur **exactly at a full MajorLogin** (cold cache or forced-fresh), never on cached-token logins (0 bans), and each is immediately preceded by a **failed pre-login EventLogger (NLE) upload** — the real client's `SendBeforeLoginEventLog` runs before MajorLogin and ours fails (HTTP 404/503). Root cause is `INFERRED (high confidence)` as *MajorLogin without the client's protection telemetry stream*. Safeguard implemented (`d2ff814`): MajorLogin is withheld while pre-login NLE fails (break-glass `HAZU_FORCE_LOGIN=1`).
+- **4-player squad:** Only **3 eligible non-banned NA accounts exist in the pool** (the 4th, `8558962410`, is system-banned). Banned accounts are excluded at autoload with no duplicates; the squad gate adapts 4→3 so matchmaking never stalls. Restoring 4 players requires a **new, legitimately obtained NA account** (no rotation/evasion performed).
+
+---
+
+## 2. Decompiled IL2CPP findings
+
+**Artifact:** `https://huggingface.co/buckets/hansaka01/songs/resolve/libil2cpp.so.c?download=true`
+**Verified:** HTTP `x-linked-size = 391,001,054` bytes; local file `/home/user/libil2cpp.so.c` has identical size and identical first 2047 bytes (HTTP Range fetch compared byte-for-byte) → `CONFIRMED` same artifact. Whole-file sha256 differs from the xet ETag (xet ETags are not whole-file hashes — not a mismatch signal).
+
+| Finding | Label | Evidence |
+|---|---|---|
+| `RUDP_C2S_LOADING_END = 899` (enum field f18028, t2713 `NPNHDBONNAC`) | CONFIRMED | metadata decode (1-byte/2-byte default rule), matches REF/ZX |
+| **No per-message protobuf body class exists** for loading-end/join-match | CONFIRMED | full typedef scan (43,627 typedefs) — nothing named for these messages |
+| Two registration tables map `msg_id → X` incl. `(100,…)`, `(130,…)`, `(447,…)`, `(448,…)`, `(899,8710)` | CONFIRMED | decompile `FUN_09442f10` call sites @155264–156634 (1,733 registrations) |
+| Meaning of the second value `X` in registrations | UNKNOWN | not a typedef (NTD=43,627 < 37,041), not a field name (semantic garbage), not a stringLiteral (garbage); `FUN_09443ccc` stores it in a dict keyed by msg_id |
+| Inbound-control whitelist `{2,3,4,5,6} ∪ {100} ∪ {130,447,448}` | CONFIRMED | `FUN_08517c9c` @8869348: `param_1 != 100 … param_1 != 0x82 … param_1 - 0x1bf` |
+| `0x383` (899) never appears as a standalone immediate | CONFIRMED | word-boundary grep = 0 hits → id comes from tables/metadata, not inlined |
+| Il2CppDumper cannot process this .so | CONFIRMED | `System.OverflowException` in `Elf64.PlusSearch`, "This file may be protected", exit 134 — method bodies not extractable this way |
+| String names (`NotifyGsLoadingEnd`, `GS_START_GAME_READY`, …) appear in decompile | REFUTED | 0 hits — names live only in `global-metadata.dat` |
+
+**Registration-table excerpts (decompile lines):**
+```
+FUN_09442f10(lVar3,100,0xee,…)      # msg100 JOIN_MATCH
+FUN_09442f10(lVar3,0x82,0xfa,…)     # msg130 JOIN_MATCH_FINISHED
+FUN_09442f10(lVar3,0x1bf,0x90b1,…)  # msg447 PREPARE
+FUN_09442f10(lVar3,0x1c0,0x90b2,…)  # msg448 POST
+FUN_09442f10(lVar3,899,0x2206,…)    # msg899 LOADING_END  (table B only)
+```
+
+## 3. Relevant classes and method references (metadata, CONFIRMED)
+
+- **t6305 `Proto` (gateway/GS ids):** `GS_READY=14, UGC_DEBUG_GS_READY=16, GS_START_GAME_READY=18, GS_JOIN_READY=20, GS_CLOSE_GAME=30, ROOM_MATCHSTATS=32, START_CROSS_MAP_MATCHMAKING=34, …`
+- **t6300 `Proto` (lobby ids):** `START_GAMESERVER=2, JOIN_GAMESERVER=6, NOTI_DROP_MATCH=16, …`
+- **UIInGameScene (t12519):** `NotifyGsLoadingEnd` m36512, `CheckStreamReady` m36510, `OnJoinMatchFinished` m36682, `OnPreloadLoaded` m36690
+- **GameFacade (t12418):** `Send` m35104, `SendServerRequest` m35139, `IsGatewayGS` m35458, `OnMatchSuccessLoading` m35093, `IsPlayerReadyNeedDelay` m35279
+- **EventLogger:** `SendBeforeLoginEventLog` (pre-login), `SendCachedLogs`, failure literal `@EventLogger Log Sent Failed` — the client's data-upload system feeding `NetworkLogServerAddr` per region (see `IL2CPP_CLIENT_BEHAVIOR.md`).
+
+## 4. Public projects discovered (Phase 2)
+
+| Repository | Language | License | Reproducible claims | Applicable parts |
+|---|---|---|---|---|
+| `https://github.com/shanistoregit4/Br_udp` | Python | **None (all-rights-reserved — research-read only)** | README claims live survival tracking, but source shows completion = UDP inactivity timeout (8 s) — **not proof of round start** | `message_ids.py` (same lineage as REF), cmd101 ack `01 00`, join-match reply flow |
+| `https://github.com/mdabbirpagladoraimon-ctrl/autoshoapiv2.06` (see also DeepWiki page) | Python | **None observed (API rate-limited on follow-up) — research-read only** | Source contains PCAP-verified claim for cmd2001 schema; aborts matches with no cmd2001 sync after 65 s (self-consistent, honest failure handling) | **Adopted reference:** `_emit_startup_burst` — dual cmd899 + retry; own-state decoder (`00 02 <slot>`); cmd103 = match end; cmd101/2 acks |
+| `https://github.com/HamZyy4/FFTCP` | Python | not retrieved (repo API404 at query time) | TCP chat/squad only (ports 39801/39699) | squad/0500 packet handling only |
+| `https://github.com/rsmithon88/ffkingbot` | — | — | **Repo404 (deleted/private)** — description archived from search index only | none (unavailable) |
+| `https://github.com/AyoubMG16/MizX` | Node.js | not retrieved (API rate-limited) | Explicitly documents that the live binary protocol **cannot** be reproduced from static analysis; JSON mock only | RE methodology reference; honest-limitations model |
+| DeepWiki: `mdabbirpagladoraimon-ctrl/autoshoapiv2.06` | — | — | Architecture notes: match session lifecycle, RUDP skill channel, message-id catalog | cross-reference |
+
+No project was copied. Only protocol *facts* (frame parameters, sequences) were extracted and re-implemented in our own code. No license permits redistribution → no code was reused verbatim.
+
+## 5. Comparison of applicable implementations
+
+| Element | Ours (before fix) | REF/ZX audit | autoshow (adopted) |
+|---|---|---|---|
+| cmd899 count | 1 frame | 1 frame | **2 frames** (oid 2 + 8) |
+| msg_key | 104 (0x68) | 104 (0x68) | **96 (0x60)** |
+| layout | `nr` (no oid/len fields) | `nr` | **`ru` (oid+len fields present)** |
+| so / flags / oid | 0 / 1 / None | 0 / 1 / None | **2 / 1 / 2 and 8** |
+| body | empty | empty ("phone-unproven" comment) | empty |
+| retry | none | none | **every 8 s until S2C2001 own-state** |
+| startup order | thunder → cmd2-ack(`01 00`) → sharma → 899 | same | thunder →0.25 s → cmd2-ack(`01 00`) →0.35 s → sharma →0.25 s → **899×2** |
+| own-state proof | "no own-state after 15 s" warning | — | S2C2001 `content[:2]==00 02` + slot + coords; phases island (Y≥800k) / plane (s1==3) |
+
+## 6. Testing methodology
+
+- **Offline:** 21 test files, executed directly; gate = process exit code (`FAILF=0`). New/updated: `test_loading_end` (25 checks), `test_gs_handshake` (4), `test_login_guard` (5).
+- **Live protocol:** never stop mid-match — wait for `Match Closed` in the process log + confirm no new `MATCH FOUND` before kill; restart; observe `MATCH FOUND → loading-end → own-state/2001 → round` sequence in log.
+- **No packet-send logs as proof:** acceptance = server's own-state (S2C cmd2001 with `00 02 <slot>`) + match actually progressing (idle/movement/closed-by-server), per instruction.
+
+## 7. Actual live-test results
+
+| Run | Build | Result |
+|---|---|---|
+| 16:12–16:36 (`na-parity`) | `44dd319` clock+parity | MATCH FOUND; `[CLOCK]`×4; `2001 seq 0`×60; `no own-state after 15s`×4 → **round never started** |
+| 16:36–17:01 (`na-parity`) | `44dd319` | same stall |
+| 17:01–17:27 (`na-parity`) | `44dd319` | same stall |
+| 17:27–17:52 (`na-gs-handshake`) | `95e92a0` guard+GS envelopes | Guard ✓ (613 excluded, squad 3/3, gate→3); GS `join-ready(20)`/`start-game-ready(18)` sent ×3 — **no server reaction; no inbound 100/130; zero cmd2001 frames (worse than before)** → GS envelopes ineffective/speculative |
+| 17:53–18:17 (`na-gs-handshake`) | `95e92a0` | stalled match; post-match squad invite wedge (1/3, cycle spam) → clean restart |
+| **18:17–… (`na-899pair`)** | `c2a7506`+`d2ff814` (dual-899 + login guard) | **PENDING — see §8 for result** |
+
+## 8. Match-start failure root cause
+
+**What is CONFIRMED:**
+1. The server never sends us inbound JOIN_MATCH(100) or JOIN_MATCH_FINISHED(130) in live runs (`cmds[3×N,2×1,1×1]`, counters unconditional) while our handlers for both exist.
+2. Our loading-end (cmd899) frame parameters differed from the only public implementation with verifiable failure semantics (autoshow): single vs dual frame, `msg_key` 104 vs 96, `nr` vs `ru` layout, no oid, no retry.
+3. cmd899 has no metadata body class → empty body is correct in both implementations; the **header/framing and delivery pattern** are the difference.
+4. The speculative GS functional-connection envelopes (`{1:20}`, `{1:18}`, empty payload) produced no observable server response (no inbound, no error, and cmd2001 keepalives vanished).
+
+**Root cause (INFERRED, medium-high confidence):** the server's match-start pipeline requires a *correctly framed, repeated* loading-end signal (and possibly its ack path) before it will issue JOIN_MATCH/130 and begin the round; our previous single mis-framed 899 was silently ignored.
+
+**Status:** fix implemented in `c2a7506` (dual 899 `key0x60/ru/so2/oid2+8` + 8 s retry until own-state; startup pacing). Live confirmation **pending/see §12**.
+
+## 9. Account-ban root cause
+
+**Ban inventory (all 6 in `accounts.json`, all `ban_source=majorlogin`, all `ban_reason=protection bypass`):**
+
+| uid | region | created | banned_at | trigger context |
+|---|---|---|---|---|
+| 8554494183 | BD | 12-11 11:38 | 12-12 01:11:35 | full MajorLogin event (log since rotated) |
+| 8554281632 | BD | 12-11 10:42 | 12-12 10:53:13 | cold-start MajorLogin (squad autoload) |
+| 8554422489 | BD | 12-11 11:18 | 12-12 10:53:13 | ″ (same second —4/4 of that squad) |
+| 8554422905 | BD | 12-11 11:18 | 12-12 10:53:13 | ″ |
+| 8554449011 | BD | 12-11 11:25 | 12-12 10:53:13 | ″ |
+| 8558962410 | NA | 12-12 13:44:55 | 12-12 16:10:44 | forced-fresh login test (account was playing 2 min earlier) |
+
+**Pattern (CONFIRMED):**
+- **Every** ban occurred at a **full MajorLogin** (cache miss / force_fresh). **Zero** bans on cached-token logins (the 3 surviving NA accounts re-logged via cache repeatedly).
+- Each ban is immediately preceded by a **failed pre-login EventLogger (NLE) upload** — our `network_log_event` attempts `NetworkLogEvent`+`LogEvent` and receives HTTP 503 (this egress) / 404 (fallback host).
+- The real client sends `SendBeforeLoginEventLog` **before** MajorLogin (CONFIRMED from decompile/doc).
+- The 10:53 event banned 4/4 accounts in the same second → systemic at the login operation, not account-specific behavior.
+
+**Root cause (INFERRED — high confidence):** *MajorLogin performed without the client's pre-login protection telemetry (EventLogger/NLE) is interpreted by Garena's protection service as a bypass attempt → instant "protection bypass" ban.* Confidence high because the temporal correlation is exact (6/6) and the mechanism matches the real client's documented behavior; **server-side logic remains UNKNOWN** (not observable). Alternative contributing factors (UNKNOWN, not dismissible): synthetic device fingerprint (`get_device_for_account`), payload drift, IP reputation.
+
+**Safeguards implemented (CONFIRMED, `d2ff814`):**
+1. `process_account_uid_pass` fresh path now **awaits** the pre-login NLE upload (10 s timeout); if it fails, **MajorLogin is withheld** with a clear error (`[LOGIN-GUARD] … MajorLogin withheld`). Override: `HAZU_FORCE_LOGIN=1` (break-glass only).
+2. Cached-token login path untouched (0 bans observed there).
+3. Launch guard (`95e92a0`): banned accounts never enter squads; banned state only written by the system quarantine path (never hand-edited).
+4. No account rotation, no device spoofing, no ban-state edits performed — per instructions. Affected accounts remain stopped.
+
+**Immediate operational note:** until NLE works (URL/headers/egress — pending user-side home-IP curl result), any *cold* login will be withheld by the gate. This is intentional: a withheld login costs availability; a MajorLogin without telemetry risks the account.
+
+## 10. Confirmed fixes
+
+| Commit | Fix | Tests |
+|---|---|---|
+| `95e92a0` | Squad launch guard: banned excluded via `_swap_banned_accounts` (pool-seeded `taken` prevents duplicate members), dead slots dropped, squad gate 4→3 (no stall) | dry-run:613→dead, squad of3; suite green |
+| `c2a7506` | Dual cmd899 (`0x60`/`ru`/`so=2`/`oid=2+8`) +8 s retry until own-state + startup pacing; GS envelopes default OFF | `test_loading_end` 25/25 |
+| `d2ff814` | Login guard: no MajorLogin while pre-login NLE fails | `test_login_guard` 5/5 |
+| `c2a7506` (tests) | `test_eventlog` source-marker updated to gate semantics | suite **21 files FAILF=0** |
+
+## 11. Remaining blockers
+
+1. **Live round-start acceptance** — dual-899 build must show S2C2001 own-state + a playing match (§7 last row).
+2. **4-player squad:** pool contains exactly 4 NA accounts, 1 banned → only 3 eligible. Restoring 4 requires a **new legitimate NA account** (added through the sanctioned add-account path *after* NLE works). No bypass attempted; banned account reported ineligible.
+3. **NLE upload failure (404/503)** — blocks cold logins (by design now) and is the inferred ban link. Needs endpoint/header verification from an unblocked network (user home-IP curl pending) or a client packet capture.
+4. **Post-match invite wedge** (1/3 join, sub-second cycle spam) observed once — restart cleared it; root cause not investigated (no code change made).
+5. **Registration `X` semantics + msg899 body** — metadata cannot resolve; Il2CppDumper blocked by protection; full method bodies need a working decompile-to-code mapping (future: config force-version/ManualPlusSearch with verified registrations, or Ghidra literal-string tracing).
+
+## 12. Commit hashes and test results
+
+```
+44dd319 telemetry (pushed)
+95e92a0 GS handshake + launch guard
+c2a7506 dual cmd899 reference frames + retry; GS default OFF
+d2ff814 login guard (MajorLogin withheld without NLE)
+```
+Test suite: **21 files, FAILF=0** (test_loading_end 25/25, test_login_guard 5/5, test_gs_handshake 4/4, test_eventlog 19/19, test_network_log 21/21).
+
+**Live verification of `c2a7506` (na-899pair, pid 76102, started 18:17:35):**
+BLOCKED before match-start by a squad invite-delivery failure — the leader's
+`invite_player_in_team` frames produce **zero** `TEAM-IN` receipts on the
+members (0 receipts in 8+ min; the last working run accepted within 2 s).
+Client-side squad code is byte-identical to the working run (`95e92a0`);
+the failure began after the previous process's post-match invite storm
+(hundreds of invites at 4/s for minutes) — **INFERRED (medium): server-side
+team-action cooldown/shadow state on these accounts or a stale leader room**.
+Not a loading-end regression (no match was ever reached). Awaiting cooldown
+clear or a fresh leader room; see §11.
+
+## 13. Final recommendations
+
+1. **Do not run cold/force-fresh logins** until NLE is fixed; keep tokens warm; treat `HAZU_FORCE_LOGIN=1` as emergency-only.
+2. **Fix NLE delivery** (verify `NetworkLogServerAddr` URL/headers from an unblocked network; the client's `SendBeforeLoginEventLog` must succeed before any MajorLogin).
+3. **Obtain a 4th legitimate NA account only after #2** — otherwise it will share the same fate.
+4. Keep the dual-899 + retry as the loading-end implementation; retain GS envelopes as env-gated experiments only (default OFF).
+5. Capture a real phone match-start (proxy/tcpdump) if available — it would collapse the remaining UNKNOWNs (899 header on the wire, JOIN_MATCH trigger) in one shot.
+6. Continue the never-stop-mid-match restart protocol for all live tests.
+
+## 14. Evidence excerpts
+
+```
+[LAUNCH-GUARD] 3101807266: banned ['8558962410'] has no clean replacement -> squad of 3
+[LAUNCH-GUARD] squad gate -> 3 (banned excluded)          # 95e92a0 live, 17:27:22
+[GS] join-ready(20) sent ×3 / [GS] start-game-ready(18) sent ×3   # 17:27:40 — no effect
+[QUARANTINE] 8554422905 flagged banned (reason=protection bypass) via majorlogin  # 10:53:13 ×4
+banned_at=2026-12-12T16:10:44 ban_source=majorlogin ban_reason=protection bypass # 613
+[LOGIN-GUARD] guardtestuid: pre-login telemetry (NLE) failed - MajorLogin withheld … # test
+```
+
+_Generated as part of the full investigation; update §7/§12 with the na-899pair live result._

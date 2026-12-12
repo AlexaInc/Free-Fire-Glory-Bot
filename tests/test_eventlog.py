@@ -124,7 +124,7 @@ check('cache_bounded', len(E._NLE_FAILED) == E._NLE_FAILED_MAX,
 src = open(os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), 'br_engine.py')).read()
 check('prelogin_hook_uid_pass',
-      'SendBeforeLoginEventLog: data-upload presence BEFORE MajorLogin' in src)
+      'SendBeforeLoginEventLog' in src and 'MajorLogin withheld' in src)
 check('prelogin_hook_token_path',
       'SendBeforeLoginEventLog (token path)' in src)
 check('protocol_stats_hook',
