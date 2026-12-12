@@ -322,6 +322,7 @@ class CSMatchStateMachine:
         # skill bookkeeping
         self.skill_equipped = True          # set False for wrong-character tests
         self.skill_id: Optional[int] = None  # set by configure_skill()
+        self.mode_label = ''                 # set by configure_skill() (CS_RANKED / CS_NORMAL)
         self.cooldown_s = HOMER_COOLDOWN_S
         self.cooldown_ready_at = 0.0
         self.skill_active_until = 0.0
@@ -336,10 +337,14 @@ class CSMatchStateMachine:
 
     # ------------------------------------------------------------------ #
     def configure_skill(self, skill_id: Optional[int], equipped: bool = True,
-                        cooldown_s: float = HOMER_COOLDOWN_S) -> None:
+                        cooldown_s: float = HOMER_COOLDOWN_S,
+                        mode_label: str = '') -> None:
         self.skill_id = skill_id
         self.skill_equipped = bool(equipped)
         self.cooldown_s = float(cooldown_s)
+        # Queue tag for evidence: per-match instances keep CS Ranked and
+        # Normal CS state isolated even though the class is shared.
+        self.mode_label = str(mode_label or '')
 
     def _set_state(self, new_state: str, now: float, why: str) -> None:
         if new_state == self.state:
@@ -626,6 +631,7 @@ class CSMatchStateMachine:
     # ------------------------------------------------------------------ #
     def summary(self) -> Dict[str, Any]:
         return {
+            'mode': self.mode_label,
             'state': self.state,
             'round': self.round_no,
             'damage_events': self.damage_events,
