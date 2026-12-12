@@ -272,18 +272,22 @@ def t_native_regional_fields_present():
 
 
 def t_register_cookie_and_version():
-    """Register sends the DataDome cookie; UA matches the live version."""
+    """Historical baseline: no injected cookie, UA/live version intact.
+
+    The effe9fd additions (DataDome cookie, UA 1.132.21) were withdrawn
+    in 4e18f3c+: the cookie's premise (flag-at-registration) was never
+    proven — fresh accounts reached ACTIVE/login fine with it, and the
+    bans surface pre-match at queue level (server-side association)."""
     with open(guest_generator.__file__, "r", encoding="utf-8") as fh:
         src = fh.read()
-    check("DataDome cookie constant present", "GEN_SHARED_COOKIE" in src)
-    check("register headers send Cookie",
-          '"Cookie": GEN_SHARED_COOKIE' in src)
-    # live remote_version is 1.134.21 — UA must match the generation
-    # payload's game_version (1.132.21 UA caused BR_AUTH_ABNORMAL_GAME_CLIENT)
-    check("UA app version matches live version (app 1.134.21)",
+    check("no injected register cookie (baseline restored)",
+          "GEN_SHARED_COOKIE" not in src)
+    check("no Cookie header injected into register",
+          '"Cookie": GEN_SHARED_COOKIE' not in src)
+    check("UA app version = live version (app 1.134.21)",
           "app 1.134.21" in src, f"count={src.count('app 1.134.21')}")
-    check("dead-API remote_version fallback aligned to 1.132.21",
-          'or "1.132.21"' in src)
+    check("no stale 1.132.21 UA/fallback strings",
+          "1.132.21" not in src, f"count={src.count('1.132.21')}")
 
 
 if __name__ == "__main__":
