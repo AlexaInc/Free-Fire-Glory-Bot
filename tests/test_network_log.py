@@ -62,11 +62,16 @@ def t_send_and_throttle():
         ok = _run(br_engine.network_log_event(
             "8557910196", "https://clientbp.ggblueshark.com/", "JWT.TOK"))
         check("first call sent + HTTP200 -> True", ok is True)
-        check("exactly one POST", len(stub.calls) == 1, len(stub.calls))
+        check("two POSTs (NetworkLogEvent + LogEvent)",
+              len(stub.calls) == 2, len(stub.calls))
         c = stub.calls[0]
         check("URL is cluster /NetworkLogEvent",
               c["url"] == "https://clientbp.ggblueshark.com/NetworkLogEvent",
               c["url"])
+        check("second path is cluster /LogEvent",
+              stub.calls[1]["url"] ==
+              "https://clientbp.ggblueshark.com/LogEvent",
+              stub.calls[1]["url"])
         check("Bearer JWT header", c["headers"].get("Authorization")
               == "Bearer JWT.TOK", c["headers"].get("Authorization"))
         check("form-urlencoded + Unity headers (clientbp set)",
@@ -87,19 +92,19 @@ def t_send_and_throttle():
         ok2 = _run(br_engine.network_log_event(
             "8557910196", "https://clientbp.ggblueshark.com/", "JWT.TOK"))
         check("throttled inside window", ok2 is False
-              and len(stub.calls) == 1, len(stub.calls))
+              and len(stub.calls) == 2, len(stub.calls))
         # force bypasses the throttle
         ok3 = _run(br_engine.network_log_event(
             "8557910196", "https://clientbp.ggblueshark.com/", "JWT.TOK",
             force=True))
         check("force bypasses throttle", ok3 is True
-              and len(stub.calls) == 2, len(stub.calls))
+              and len(stub.calls) == 4, len(stub.calls))
         # missing args -> no request
         _run(br_engine.network_log_event("8557910196", "", "JWT.TOK"))
         _run(br_engine.network_log_event("8557910196",
                                          "https://x/", ""))
         check("missing server_url/jwt -> no request",
-              len(stub.calls) == 2, len(stub.calls))
+              len(stub.calls) == 4, len(stub.calls))
     finally:
         br_engine.client = old_client
         br_engine._NLE_LAST.clear()
@@ -151,13 +156,15 @@ def t_dual_target_sg():
             "u9", "https://clientbp.ggblueshark.com/", "JWT",
             region="SG", force=True))
         urls = [c["url"] for c in stub.calls]
-        check("two candidate hosts tried", len(urls) == 2, urls)
-        check("dedicated sgnetwork host first",
-              urls and urls[0] == "https://sgnetwork.ggblueshark.com"
-              "/NetworkLogEvent", urls[:1])
-        check("cluster host second",
-              len(urls) > 1 and urls[1] ==
-              "https://clientbp.ggblueshark.com/NetworkLogEvent", urls[1:])
+        check("two candidate hosts x two paths", len(urls) == 4, urls)
+        check("dedicated sgnetwork host first (both paths)",
+              urls[:2] == ["https://sgnetwork.ggblueshark.com/NetworkLogEvent",
+                           "https://sgnetwork.ggblueshark.com/LogEvent"],
+              urls[:2])
+        check("cluster host next (both paths)",
+              urls[2:4] ==
+              ["https://clientbp.ggblueshark.com/NetworkLogEvent",
+               "https://clientbp.ggblueshark.com/LogEvent"], urls[2:4])
         check("all-404 -> False (no raise)", ok is False)
         # config side-channel overrides the pattern when present
         import guest_generator as _gg
@@ -167,7 +174,7 @@ def t_dual_target_sg():
         _run(br_engine.network_log_event(
             "u9", "https://clientbp.ggblueshark.com/", "JWT",
             region="SG", force=True))
-        urls2 = [c["url"] for c in stub.calls][2:]
+        urls2 = [c["url"] for c in stub.calls][4:]
         check("config network_log_server wins",
               urls2 and urls2[0] ==
               "https://custom.example.net/NetworkLogEvent", urls2[:1])

@@ -75,23 +75,40 @@ metadata; bodies in the C file via anchors above):
 - The telemetry API surface = the518 EventLogger methods above; the
   failed-event cache/retry loop is real (`SendCachedLogs` /
   `CacheFailedLogs` / `ReportFailedLogs`).
-- Our bot sends **none** of: pre-login events, protocol stats
-  (`LogProtocolStats`/`CheckUdpCMD`), Android detection, ping/rudp-delay
-  telemetry — and only approximates `SendNetworkEventLog` (NLE v3).
+- **`HTTP_EventLogReq` wire contract (RE'd 2026-12-12): fields =
+  `{1: event_type, 2: event_payload}` CONFIRMED contractless** (no
+  `ProtoMember` attributes exist on any field in the build —
+  protobuf-net falls back to declaration order; the earlier "GUESSED"
+  status is resolved). **`event_type` enum = typedef6595 `EventType`,
+  a byte enum read from fieldDefaultValues (stride-verified):
+  `NONE=0 WEAPON=2 MAP=4 SUP=6 MOV=8 EVE=10`.** (The old note that
+  "metadata defaults = garbage" was wrong for byte enums.) Still
+  UNKNOWN: which member each sender method passes (literals are code,
+  not metadata) — NONE is the honest default, no fabricated category.
+- Bot-side implementation (2026-12-12, offline-verified): both cluster
+  paths (`NetworkLogEvent` + `LogEvent`) attempted per send;
+  `SendBeforeLoginEventLog` analog pre-login hook (Bearer = Garena
+  access token — cluster auth acceptance UNKNOWN); bounded failed-send
+  cache + worker retry (`CacheFailedLogs`/`SendCachedLogs` analog);
+  match-close `LogProtocolStats` analog sending the REAL measured UDP
+  counters (frames_in/acks_in/pings/hello_retries — nothing faked).
 
-**UNKNOWN (next RE steps, in order)**
-1. **NLE body field numbers**: find the `HTTP_EventLogReq` serializer —
-   typeDef idx → `methodStart@+36` → `WriteTo`-style method (protobuf tag
-   immediates `(field<<3)|2`), or trace the request-builder that stores
-   `+0x28` body bytes (callers of `FUN_084e9ea4`/the state-machine entry).
-   Current v3 fields = GUESSED; this is the fix to make.
+**UNKNOWN / remaining (next RE steps, in order)**
+1. ~~NLE body field numbers~~ — **RESOLVED 2026-12-12**: `{1,2}`
+   contractless declaration order (CONFIRMED), plus the `EventType`
+   byte-enum values above. Remaining: per-sender enum-member mapping
+   (LogProtocolStats vs LogPing vs detection → which of NONE/WEAPON/
+   MAP/SUP/MOV/EVE) — literals live in code (Ghidra `ldc` immediates),
+   not metadata.
 2. Path construction: `"NetworkLogEvent"` is NOT a stringLiteral → the
-   client builds `base + "/" + enum.ToString()` (metadata name lookup, no
-   per-member token immediates — greps for `0x0400883f` etc. =0 hits).
-   Enum member VALUES remain unreadable (metadata defaults = garbage);
-   do not guess them.
-3. `LogEvent` (path #2 of `ServiceMessageTypeHTTP`) = a second channel we
-   never implemented — identify its sender + payload.
+   client builds `base + "/" + enum.ToString()` (metadata name lookup,
+   no per-member token immediates — greps for `0x0400883f` etc. =0
+   hits). **Both known paths are now sent by the bot** (`NetworkLogEvent`
+   + `LogEvent`, same host/auth) — any additional
+   `ServiceMessageTypeHTTP` members remain to be enumerated.
+3. ~~`LogEvent` second channel~~ — **IMPLEMENTED 2026-12-12** (both
+   paths attempted per send; sender identity/payload per-member still
+   UNKNOWN as per1).
 
 ## Ban-fix status (unchanged blockers)
 

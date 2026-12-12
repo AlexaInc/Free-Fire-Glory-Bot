@@ -1873,21 +1873,51 @@ def _nle_release(region) -> str:
     return ''
 
 
-def _nle_body() -> bytes:
-    """HTTP_EventLogReq {event_type, event_payload} — the client's log
-    request contract (from the APK's global-metadata: message.
-    HTTP_EventLogReq fields event_type/event_payload). Encrypted with
-    the SAME envelope as the working ServiceMessageTypeHTTP calls
-    (GiveAccountNewbieRoles etc.): protobuf -> PKCS7 -> AES-CBC."""
-    pt = create_proto({1: 1, 2: b'{}'})   # EventType_WEAPON, empty json
+# HTTP_EventLogReq field numbers + EventType enum — RE'd from the APK's
+# global-metadata (2026-12-12): fields are {1: event_type,
+# 2: event_payload} CONFIRMED contractless (NO ProtoMember attributes
+# exist on any field in the build — protobuf-net falls back to
+# declaration order), and event_type's enum is typedef6595 'EventType',
+# a byte enum whose values read from fieldDefaultValues (stride-verified):
+#   NONE=0  WEAPON=2  MAP=4  SUP=6  MOV=8  EVE=10
+# The previous wire value (1) was NOT a valid member. The per-sender
+# method -> enum-value mapping inside the client code is still UNKNOWN;
+# NONE is the honest default (no fabricated category).
+EVENT_TYPE_ENUM = {'NONE': 0, 'WEAPON': 2, 'MAP': 4, 'SUP': 6,
+                   'MOV': 8, 'EVE': 10}
+_NLE_FAILED: list = []
+_NLE_FAILED_MAX = 200
+
+
+def _nle_cache_failure(key, server_url, jwt, region, event_type, payload):
+    """Bounded failed-send cache (client: CacheFailedLogs) — retried by
+    network_log_worker on its next cycle."""
+    _NLE_FAILED.append((key, server_url, jwt, region, event_type, payload))
+    if len(_NLE_FAILED) > _NLE_FAILED_MAX:
+        del _NLE_FAILED[:-_NLE_FAILED_MAX]
+
+
+def _nle_body(event_type=None, payload=b'{}') -> bytes:
+    """HTTP_EventLogReq {1: event_type, 2: event_payload} — encrypted
+    with the SAME envelope as the working ServiceMessageTypeHTTP calls
+    (GiveAccountNewbieRoles etc.): protobuf -> PKCS7 -> AES-CBC.
+    create_proto serializes every field explicitly, so NONE=0 still
+    reaches the wire (0800)."""
+    if event_type is None:
+        event_type = EVENT_TYPE_ENUM['NONE']
+    pt = create_proto({1: int(event_type), 2: bytes(payload)})
     pt = pad(pt, AES.block_size)
     return AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(pt)
 
 
-async def network_log_event(uid, server_url, jwt, region='', force=False) -> bool:
-    """Best-effort data-upload presence: POST {base}/NetworkLogEvent to
-    each candidate base with the real client's envelope + headers
-    (exact _post_clientbp set). Throttled per uid; never raises."""
+async def network_log_event(uid, server_url, jwt, region='', force=False,
+                            event_type=None, payload=b'{}',
+                            paths=None) -> bool:
+    """Best-effort data-upload presence: POST the cluster event family
+    ({base}/NetworkLogEvent + {base}/LogEvent — both paths the client
+    uses, same host/auth) with the real client's envelope + headers
+    (exact _post_clientbp set). Throttled per uid; never raises.
+    Failures are cached for the worker's retry cycle."""
     key = str(uid or '')
     if not jwt or not key or not (server_url or region):
         return False
@@ -1902,13 +1932,16 @@ async def network_log_event(uid, server_url, jwt, region='', force=False) -> boo
         unity_v = ''
     rel = _nle_release(region)
     try:
-        body = _nle_body()
+        body = _nle_body(event_type, payload)
     except Exception as e:
         print_warning(f'[NLE] {key} body build failed: {e}')
         return False
+    # Both cluster paths from the ServiceMessageTypeHTTP family
+    # (NetworkLogEvent + LogEvent), across every candidate host.
+    _urls = [f'{b}/{p}' for b in _network_log_hosts(region, server_url)
+             for p in (paths or ('NetworkLogEvent', 'LogEvent'))]
     sent_ok = False
-    for base in _network_log_hosts(region, server_url):
-        url = f"{base}/NetworkLogEvent"
+    for url in _urls:
         hdrs = {
             'User-Agent': f'UnityPlayer/{unity_v} (UnityWebRequest/1.0, '
                           f'libcurl/8.5.0-DEV)',
@@ -1938,11 +1971,16 @@ async def network_log_event(uid, server_url, jwt, region='', force=False) -> boo
                                   f'{r.status_code} {_btxt}')
             if r.status_code == 200:
                 sent_ok = True
+            else:
+                _nle_cache_failure(key, server_url, jwt, region,
+                                   event_type, payload)
         except Exception as e:
             logkey = f'{key}|{url}|ERR'
             if logkey not in _NLE_LOGGED:
                 _NLE_LOGGED.add(logkey)
                 print_warning(f'[NLE] {key} {url} error: {e}')
+            _nle_cache_failure(key, server_url, jwt, region,
+                               event_type, payload)
     return sent_ok
 
 
@@ -1951,6 +1989,17 @@ async def network_log_worker():
     await asyncio.sleep(20)
     while True:
         try:
+            # Retry the failed-send cache first (client: SendCachedLogs)
+            # — one pass per cycle; re-failures re-queue for the next.
+            _retry_batch = list(_NLE_FAILED)
+            _NLE_FAILED.clear()
+            for t in _retry_batch:
+                try:
+                    await network_log_event(t[0], t[1], t[2], region=t[3],
+                                            force=True, event_type=t[4],
+                                            payload=t[5])
+                except Exception:
+                    pass
             now = time.time()
             for k in [k for k, v in _LIVE_SESSIONS.items()
                       if now - v.get('ts', 0) > 21600]:
@@ -3898,6 +3947,23 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             print_info(f'[MATCH #{match_index}] UDP stats: frames_in={udp_stats["frames_in"]} '
                        f'acks_in={udp_stats["acks_in"]} pings_replied={udp_stats["pings_replied"]} '
                        f'hello_retries={udp_stats["hello_retries"]} ping_loop_guard={udp_stats["ping_loop_guard"]}')
+            # LogProtocolStats analog: real measured match telemetry on
+            # the data-upload channel (actual counters, nothing faked).
+            try:
+                _ls = _LIVE_SESSIONS.get(str(account_id)) or {}
+                asyncio.ensure_future(network_log_event(
+                    account_id, _ls.get('server_url'), auth_token,
+                    region=_ls.get('region', ''), force=True,
+                    payload=json.dumps({
+                        'evt': 'protocol_stats',
+                        'room': str(match_code),
+                        'frames_in': udp_stats['frames_in'],
+                        'acks_in': udp_stats['acks_in'],
+                        'pings_replied': udp_stats['pings_replied'],
+                        'hello_retries': udp_stats['hello_retries'],
+                    }).encode()))
+            except Exception:
+                pass
         rem = await _dec_match(stat_uid)
         _cap_txt = f'{rem}/{MAX_CONCURRENT_MATCHES}' if MAX_CONCURRENT_MATCHES > 0 else f'{rem} live'
         if completed:
@@ -5514,6 +5580,14 @@ async def process_account_uid_pass(uid, password, region_hint=None, force_fresh=
             lpd = await build_majorlogin_payload(oid, at, pf, cv, dev, region=region_hint)
         if not lpd:
             return None
+        # SendBeforeLoginEventLog: data-upload presence BEFORE MajorLogin
+        # with the Garena access token (real-client pre-login events;
+        # cluster auth acceptance for this token is UNKNOWN — best-effort).
+        try:
+            asyncio.ensure_future(network_log_event(
+                uid, su, at, region=region_hint, force=True))
+        except Exception:
+            pass
         mresp = await send_majorlogin(lpd, rel, su, uid=uid)
         if mresp == 'BANNED':
             return 'BANNED'
@@ -5594,6 +5668,12 @@ async def process_account_token(access_token):
         lpd, lpd_gl = await get_payload(access_token, oid, str(pf), cv, region='ID', uid_hint=oid)
         if not lpd:
             return None
+        # SendBeforeLoginEventLog (token path) — see process_account_uid_pass.
+        try:
+            asyncio.ensure_future(network_log_event(
+                uid, su, access_token, force=True))
+        except Exception:
+            pass
         mresp = await send_majorlogin(lpd, rel, su, uid=uid)
         if mresp == 'BANNED':
             return 'BANNED'
