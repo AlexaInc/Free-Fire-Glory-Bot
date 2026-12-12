@@ -3463,6 +3463,25 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
         udp_key_bytes = bytes.fromhex(udp_key)
         _, nr_mask = _sync_layouts_from_mask(match_code)
         nr_mask_s = ''.join(str(c) for c in nr_mask)  # so=0 acks must encode nr order exactly
+
+        # RUDP_C2S_LOADING_END (cmd899) — REF/ZX: sent at match startup, on
+        # inbound cmd130 (JOIN_MATCH_FINISHED) and on inbound JOIN_MATCH.
+        # Empty body is the ZX-audit guess (phone-unproven) — same as REF.
+        loading_end_points: set = set()
+
+        def _send_loading_end(point):
+            if point in loading_end_points:
+                return
+            try:
+                if transport is None:
+                    return
+                pkt = _sync_build_packet(104, nr_mask_s, 0, 899, None, 1, b'',
+                                         udp_key_bytes)
+                transport.sendto(pkt, (rip, port))
+                loading_end_points.add(point)
+                print_info(f'[LOADING_END] #{match_index} cmd899 sent ({point})')
+            except Exception:
+                pass
         ack_state = 'waiting_for_hello_reply'
         thunder_sent = False
         join_match_rcv = False
@@ -3543,6 +3562,10 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                     pass
                 return
             pt = _sync_classify(frame)
+            if frame.get('cmd') == 130:
+                _send_loading_end('cmd130')
+            if pt == 'JOIN_MATCH':
+                _send_loading_end('join_match')
             if pt in ('ACK', 'PING', 'HELLO', 'JOIN_MATCH'):
                 if pt == 'HELLO' and ack_state == 'waiting_for_hello_reply':
                     _, r = _sync_reply_for(frame, udp_key_bytes, match_code, ack_style='short')
@@ -3736,6 +3759,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                     transport.sendto(sharma_bytes, (rip, port))
                     ack_state = 'thunder_sharma_sent'
                     print_success(f'[MATCH #{match_index}] Startup delivered')
+                    _send_loading_end('startup')
                     if cs_sm is not None:
                         cs_sm.on_joined()
                         _to_cancel.append(asyncio.create_task(skill_loop()))
