@@ -1918,8 +1918,12 @@ async def network_log_event(uid, server_url, jwt, region='', force=False) -> boo
                     print_info(f'[NLE] {key} data-upload OK -> {url} '
                                f'HTTP200')
                 else:
+                    try:
+                        _btxt = ' '.join((r.text or '').split())[:160]
+                    except Exception:
+                        _btxt = ''
                     print_warning(f'[NLE] {key} {url} -> HTTP '
-                                  f'{r.status_code}')
+                                  f'{r.status_code} {_btxt}')
             if r.status_code == 200:
                 sent_ok = True
         except Exception as e:
@@ -4302,7 +4306,16 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             if not _team_active['flag'] or ts.get('epoch') != my_epoch:
                 return
             hold_logged = False
-            while MAX_CONCURRENT_MATCHES > 0 and _team_active['flag'] and (ts.get('epoch') == my_epoch):
+            # Squad busy-gate: ONE match cycle at a time. The old guard
+            # was `while MAX_CONCURRENT_MATCHES > 0` — with MAX=0 (the
+            # production value) the hold NEVER ran, so the coordinator
+            # re-formed and re-searched while the squad was already in
+            # a match and the server kept assigning new matches every
+            # few seconds (field evidence:6 matches /30s,23 live).
+            # MAX=0 now means "uncapped concurrency across separate
+            # cycles", NOT "ignore live matches while queueing".
+            _hold_limit = MAX_CONCURRENT_MATCHES if MAX_CONCURRENT_MATCHES > 0 else 1
+            while _team_active['flag'] and (ts.get('epoch') == my_epoch):
                 if bot_state.is_paused(uid_str):
                     return
                 async with ts['lock']:
@@ -4311,24 +4324,19 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     await asyncio.sleep(1.5)
                     continue
                 _am = await _get_match_count(uid_str)
-                if _am < MAX_CONCURRENT_MATCHES:
-                    sync_wait_end = time.time() + 4.0
-                    while _team_active['flag'] and ts.get('epoch') == my_epoch and (time.time() < sync_wait_end):
-                        async with ts['lock']:
-                            peer_ids = [p for p in ts['peers'].keys() if p != uid_str]
-                        if not peer_ids:
+                _busy = _am >= _hold_limit
+                if not _busy:
+                    async with ts['lock']:
+                        peer_ids = [p for p in ts['peers'].keys() if p != uid_str]
+                    for _p in peer_ids:
+                        if await _get_match_count(_p) >= _hold_limit:
+                            _busy = True
                             break
-                        all_peers_ready = True
-                        for _p in peer_ids:
-                            if await _get_match_count(_p) >= MAX_CONCURRENT_MATCHES:
-                                all_peers_ready = False
-                                break
-                        if all_peers_ready:
-                            break
-                        await asyncio.sleep(0.4)
+                if not _busy:
                     break
                 if not hold_logged:
-                    print_info(f'[SQUAD] {uid_str} holding at {_am}/{MAX_CONCURRENT_MATCHES} live matches')
+                    print_info(f'[SQUAD] {uid_str} holding — squad match in progress '
+                               f'(live={_am}, limit={_hold_limit}); waiting for match end...')
                     hold_logged = True
                 await asyncio.sleep(2.0)
             if not _team_active['flag'] or ts.get('epoch') != my_epoch:
@@ -4498,6 +4506,12 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     now_t = time.time()
                     if not ts.get('searching') or now_t - last_start_sent_at >= 12.0:
                         oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
+                        # never (re)queue while this account is already
+                        # inside a live match — start_match_team during a
+                        # match makes the server assign ANOTHER match
+                        if await _get_match_count(int(oid)) > 0:
+                            await asyncio.sleep(1.0)
+                            continue
                         try:
                             rdy = ready_for_game(int(oid), current_key, current_iv, region=account_region)
                             if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
