@@ -941,9 +941,16 @@ def cache_get(uid):
                     accs = json.load(f)
                     for a in accs:
                         if str(a.get('uid')) == str(uid):
+                            _dc_epoch = 0.0
+                            try:
+                                _dc_s = str(a.get('date_created') or '')[:19]
+                                if _dc_s:
+                                    _dc_epoch = datetime.strptime(_dc_s, '%Y-%m-%d %H:%M:%S').timestamp()
+                            except Exception:
+                                _dc_epoch = 0.0
                             jwt = a.get('jwt_token') or a.get('token')
                             if jwt:
-                                e = {'account_id': int(a.get('account_id') or _jwt_account_id(jwt) or uid), 'nickname': a.get('nickname') or a.get('name') or f'HAZU_{str(uid)[-4:]}', 'region': a.get('region', 'BD'), 'level': int(a.get('level', 2) or 2), 'exp': int(a.get('exp', 48) or 48), 'likes': 0, 'token': jwt, 'server_time': int(a.get('server_time') or time.time()), 'aes_ak': bytes.fromhex(a['aes_ak']) if a.get('aes_ak') and isinstance(a['aes_ak'], str) else a.get('aes_ak') or AES_KEY, 'iv_i': bytes.fromhex(a['iv_i']) if a.get('iv_i') and isinstance(a['iv_i'], str) else a.get('iv_i') or AES_IV, 'functional_addrs': a.get('functional_addrs') or '202.81.106.94:39699', 'informational_addrs': a.get('informational_addrs') or '202.81.106.13:39801', 'release_version': 'OB55', 'client_version': '1.132.21', 'server_url': a.get('server_url') or 'https://clientbp.ppmainecoonghj.com', 'login_host': a.get('server_url') or 'https://clientbp.ppmainecoonghj.com', 'login_payload_data': b'', 'auth_type': 'guest', 'auth_uid': str(uid), 'auth_password': a.get('password', ''), 'access_token': a.get('access_token', ''), 'cached_at': time.time()}
+                                e = {'account_id': int(a.get('account_id') or _jwt_account_id(jwt) or uid), 'nickname': a.get('nickname') or a.get('name') or f'HAZU_{str(uid)[-4:]}', 'region': a.get('region', 'BD'), 'level': int(a.get('level', 2) or 2), 'exp': int(a.get('exp', 48) or 48), 'likes': 0, 'token': jwt, 'server_time': int(a.get('server_time') or time.time()), 'aes_ak': bytes.fromhex(a['aes_ak']) if a.get('aes_ak') and isinstance(a['aes_ak'], str) else a.get('aes_ak') or AES_KEY, 'iv_i': bytes.fromhex(a['iv_i']) if a.get('iv_i') and isinstance(a['iv_i'], str) else a.get('iv_i') or AES_IV, 'functional_addrs': a.get('functional_addrs') or '202.81.106.94:39699', 'informational_addrs': a.get('informational_addrs') or '202.81.106.13:39801', 'release_version': 'OB55', 'client_version': '1.132.21', 'server_url': a.get('server_url') or 'https://clientbp.ppmainecoonghj.com', 'login_host': a.get('server_url') or 'https://clientbp.ppmainecoonghj.com', 'login_payload_data': b'', 'auth_type': 'guest', 'auth_uid': str(uid), 'auth_password': a.get('password', ''), 'access_token': a.get('access_token', ''), 'cached_at': _dc_epoch}
                                 cache[str(uid)] = e
                                 break
             except Exception:
@@ -961,7 +968,7 @@ def cache_get(uid):
                                     if str(a.get('uid')) == str(uid):
                                         jwt = a.get('jwt_token') or a.get('token')
                                         if jwt:
-                                            e = {'account_id': int(a.get('account_id') or _jwt_account_id(jwt) or uid), 'nickname': a.get('nickname') or a.get('name') or f'HAZU_{str(uid)[-4:]}', 'region': tdata.get('region', 'BD'), 'level': int(a.get('level', 2) or 2), 'exp': int(a.get('exp', 48) or 48), 'likes': 0, 'token': jwt, 'server_time': int(a.get('server_time') or time.time()), 'aes_ak': bytes.fromhex(a['aes_ak']) if a.get('aes_ak') and isinstance(a['aes_ak'], str) else a.get('aes_ak') or AES_KEY, 'iv_i': bytes.fromhex(a['iv_i']) if a.get('iv_i') and isinstance(a['iv_i'], str) else a.get('iv_i') or AES_IV, 'functional_addrs': a.get('functional_addrs') or '202.81.106.94:39699', 'informational_addrs': a.get('informational_addrs') or '202.81.106.13:39801', 'release_version': 'OB55', 'client_version': '1.132.21', 'server_url': a.get('server_url') or 'https://clientbp.ppmainecoonghj.com', 'login_host': a.get('server_url') or 'https://clientbp.ppmainecoonghj.com', 'login_payload_data': b'', 'auth_type': 'guest', 'auth_uid': str(uid), 'auth_password': a.get('password', ''), 'access_token': a.get('access_token', ''), 'cached_at': time.time()}
+                                            e = {'account_id': int(a.get('account_id') or _jwt_account_id(jwt) or uid), 'nickname': a.get('nickname') or a.get('name') or f'HAZU_{str(uid)[-4:]}', 'region': tdata.get('region', 'BD'), 'level': int(a.get('level', 2) or 2), 'exp': int(a.get('exp', 48) or 48), 'likes': 0, 'token': jwt, 'server_time': int(a.get('server_time') or time.time()), 'aes_ak': bytes.fromhex(a['aes_ak']) if a.get('aes_ak') and isinstance(a['aes_ak'], str) else a.get('aes_ak') or AES_KEY, 'iv_i': bytes.fromhex(a['iv_i']) if a.get('iv_i') and isinstance(a['iv_i'], str) else a.get('iv_i') or AES_IV, 'functional_addrs': a.get('functional_addrs') or '202.81.106.94:39699', 'informational_addrs': a.get('informational_addrs') or '202.81.106.13:39801', 'release_version': 'OB55', 'client_version': '1.132.21', 'server_url': a.get('server_url') or 'https://clientbp.ppmainecoonghj.com', 'login_host': a.get('server_url') or 'https://clientbp.ppmainecoonghj.com', 'login_payload_data': b'', 'auth_type': 'guest', 'auth_uid': str(uid), 'auth_password': a.get('password', ''), 'access_token': a.get('access_token', ''), 'cached_at': 0}
                                             cache[str(uid)] = e
                                             break
                                 if e:
@@ -971,6 +978,14 @@ def cache_get(uid):
             except Exception:
                 pass
     if not e or not e.get('token'):
+        return None
+    # Freshness gate for ALL cache sources: never hand a jwt to a worker
+    # past its ~6h server TTL (age-blind resurrection of the accounts.json
+    # jwt is what fed the clientbp 401 equip storms). cached_at<=0 means
+    # the token has no trustworthy issuance time -> force re-login.
+    _ca_g = float(e.get('cached_at') or 0)
+    if _ca_g <= 0 or time.time() - _ca_g > TOKEN_CACHE_TTL:
+        cache_invalidate(uid)
         return None
     _reg_c = str(e.get('region') or 'BD').upper()
     _srv_c = str(e.get('server_url') or '')
@@ -1628,18 +1643,34 @@ def _build_real_login_fields(access_token, open_id, platform, client_version, de
 
 async def get_payload(access_token, open_id, platform, version, lang_code='en', region='ID', uid_hint=None):
     dev = get_device_for_account(str(uid_hint or open_id))
-    major_login = _build_real_login_fields(access_token, open_id, platform, version, dev=dev, lang_code=lang_code, region=region)
-    get_login_data = dict(major_login)
-    get_login_data[99] = '0'
-    get_login_data[103] = 1
-    proto1 = _pb_encode_ordered(major_login).hex()
-    proto2 = _pb_encode_ordered(get_login_data).hex()
-    return (bytes.fromhex(encrypt_aes(proto1)), bytes.fromhex(encrypt_aes(proto2)))
+    # UNIFIED LOGIN IDENTITY: reuse the generator's payload family — the
+    # exact builder that registered this account and completed its first
+    # MajorLogin (screen pinned to the registration blob, same network type,
+    # install path, build numbers, timestamp TZ and device_id). The former
+    # br_engine-only builder (_build_real_login_fields) disagreed with
+    # registration on all of those — a second device identity for one
+    # account, which the server cross-checks against MajorRegister FIELD_22.
+    from guest_generator import build_login_and_data_payloads
+    return build_login_and_data_payloads(
+        access_token, open_id, platform, version, lang_code, region,
+        client_ip=(dev or {}).get('client_ip'),
+        device_id=(dev or {}).get('unique_device_id'),
+        device_profile=dev if isinstance(dev, dict) else None,
+    )
 
 async def build_majorlogin_payload(open_id, access_token, platform, client_version, dev, region='BD'):
     try:
-        f = _build_real_login_fields(access_token, open_id, platform, client_version, dev=dev, region=region)
-        return encrypt_api_bytes(_pb_encode_ordered(f))
+        # Same unified identity as get_payload (generator payload family) —
+        # see the note there; this was the fallback path that produced a
+        # login payload inconsistent with the account's registration.
+        from guest_generator import build_login_and_data_payloads
+        ml, _ld = build_login_and_data_payloads(
+            access_token, open_id, platform, client_version, 'en', region,
+            client_ip=(dev or {}).get('client_ip') if isinstance(dev, dict) else None,
+            device_id=(dev or {}).get('unique_device_id') if isinstance(dev, dict) else None,
+            device_profile=dev if isinstance(dev, dict) else None,
+        )
+        return ml
     except Exception as e:
         print_error(f'build_majorlogin_payload: {e}')
         return None
