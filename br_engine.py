@@ -3448,7 +3448,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
         cs_sm.configure_skill(SKILL_HOMER, equipped=True, mode_label=mode_label)
         print_info(f'[CS] #{match_index} state machine up '
                    f'(skill={SKILL_HOMER} char={102000037})')
-    ping_task = anti_task = move_task = tick_task = diag_task = None
+    ping_task = anti_task = move_task = tick_task = diag_task = clock_task = None
     _to_cancel = []
     transport = None
     ping_stop = asyncio.Event()
@@ -3488,7 +3488,6 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             except Exception:
                 pass
 
-        clock_task = None
 
         async def _c2s_clock_tick_loop():
             """C2S UDP_SYNC_SERVER_TIME (cmd2000) — REF/ZX: the phone sends
@@ -3497,6 +3496,10 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             tick = 0
             _n = 0
             while (not ping_stop.is_set()) and _n < 900:
+                if move_state.slot is not None:
+                    print_info(f'[CLOCK] #{match_index} slot assigned -> '
+                               f'phase tick_2000 takes over')
+                    break
                 try:
                     if transport is not None:
                         pkt = _sync_build_packet(104, nr_mask_s, 0, CMD_CLOCK_TICK,
@@ -3782,10 +3785,10 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                     for _tpart in thunder_list:
                         transport.sendto(_tpart, (rip, port))
                         thunder_sent = True
-                        await asyncio.sleep(bypass_jitter(0.02, 0.01))
+                        await asyncio.sleep(bypass_jitter(0.1, 0.05))
                     ack = _sync_build_packet(104, nr_mask_s, 0, 2, None, 1, b'\x01\x00', udp_key_bytes)
                     transport.sendto(ack, (rip, port))
-                    await asyncio.sleep(bypass_jitter(0.04, 0.01))
+                    await asyncio.sleep(bypass_jitter(0.2, 0.05))
                     transport.sendto(sharma_bytes, (rip, port))
                     ack_state = 'thunder_sharma_sent'
                     print_success(f'[MATCH #{match_index}] Startup delivered')
@@ -3877,7 +3880,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
         anti_stop.set()
         move_stop.set()
         ping_stop.set()
-        _to_cancel = ([t for t in (anti_task, move_task, tick_task, ping_task, diag_task) if t and not t.done()]
+        _to_cancel = ([t for t in (anti_task, move_task, tick_task, ping_task, diag_task, clock_task) if t and not t.done()]
                       + [t for t in _to_cancel if t and not t.done()])
         for t in _to_cancel:
             t.cancel()
