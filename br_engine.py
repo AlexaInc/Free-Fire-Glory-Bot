@@ -667,6 +667,13 @@ def optimize_udp_socket(sock):
 headers = {'User-Agent': 'UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)', 'Accept': '*/*', 'Accept-Encoding': 'deflate, gzip', 'Content-Type': 'application/x-www-form-urlencoded', 'X-Unity-Version': '2018.4.12f1', 'X-GA-SV': '1791861029', 'X-GA': 'v1 1', 'ReleaseVersion': 'OB55'}
 AES_KEY = b'Yg&tc%DEuh6%Zc^8'
 AES_IV = b'6oyZDr22E3ychjM%'
+# UDP match-auth datagram (REF skilluse.build_auth_datagram): AES-128-CBC +
+# PKCS7 over the account JWT under a dedicated key; plaintext header is
+# cmd 0x65 + region byte + BE account_id + BE timestamp + BE length.
+# REF .env ships the capture-derived all-zero key/IV (GOJO_AUTH_AES_*).
+AUTH_CMD = 0x65
+AUTH_AES_KEY = bytes(16)
+AUTH_AES_IV = bytes(16)
 CRC7_TABLE = bytes([0, 9, 18, 27, 36, 45, 54, 63, 72, 65, 90, 83, 108, 101, 126, 119, 25, 16, 11, 2, 61, 52, 47, 38, 81, 88, 67, 74, 117, 124, 103, 110, 50, 59, 32, 41, 22, 31, 4, 13, 122, 115, 104, 97, 94, 87, 76, 69, 43, 34, 57, 48, 15, 6, 29, 20, 99, 106, 113, 120, 71, 78, 85, 92, 100, 109, 118, 127, 64, 73, 82, 91, 44, 37, 62, 55, 8, 1, 26, 19, 125, 116, 111, 102, 89, 80, 75, 66, 53, 60, 39, 46, 17, 24, 3, 10, 86, 95, 68, 77, 114, 123, 96, 105, 30, 23, 12, 5, 58, 51, 40, 33, 79, 70, 93, 84, 107, 98, 121, 112, 7, 14, 21, 28, 35, 42, 49, 56, 65, 72, 83, 90, 101, 108, 119, 126, 9, 0, 27, 18, 45, 36, 63, 54, 88, 81, 74, 67, 124, 117, 110, 103, 16, 25, 2, 11, 52, 61, 38, 47, 115, 122, 97, 104, 87, 94, 69, 76, 59, 50, 41, 32, 31, 22, 13, 4, 106, 99, 120, 113, 78, 71, 92, 85, 34, 43, 48, 57, 6, 15, 20, 29, 37, 44, 55, 62, 1, 8, 19, 26, 109, 100, 127, 118, 73, 64, 91, 82, 60, 53, 46, 39, 24, 17, 10, 3, 116, 125, 102, 111, 80, 89, 66, 75, 23, 30, 5, 12, 51, 58, 33, 40, 95, 86, 77, 68, 123, 114, 105, 96, 14, 7, 28, 21, 42, 35, 56, 49, 70, 79, 84, 93, 98, 107, 112, 121])
 _DELTA = 2654435769
 _ROUNDS = 16
@@ -3405,7 +3412,28 @@ class _MatchUDPProtocol(asyncio.DatagramProtocol):
     def error_received(self, exc):
         self.on_err(exc)
 
-async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, account_id, player_region, client_version, key, iv, match_index, on_match_complete=None, bot_uid=None, cs_mode=False, mode_label=''):
+def build_match_auth_datagram(token, account_id, region='BD', ts=None):
+    """Port of REF skilluse.build_auth_datagram — the cmd0x65 UDP session
+    auth sent BEFORE hello at match connect (phone capture 2026-12-09:
+    the real client sends it at every session start). Skipped during the
+    CS port as "unobtainable"; joins completed without it but the server
+    never armed the session (no own-state / round start -> idle-die)."""
+    payload = token.encode('utf-8') if isinstance(token, str) else bytes(token)
+    p = 16 - (len(payload) % 16)
+    data = AES.new(AUTH_AES_KEY, AES.MODE_CBC, AUTH_AES_IV).encrypt(payload + bytes([p]) * p)
+    reg = str(region or 'BD').upper()
+    rbyte = 0x14 if reg == 'IND' else (0x19 if reg == 'BD' else 0x15)
+    out = bytearray()
+    out.append(AUTH_CMD & 0xFF)
+    out.append(rbyte & 0xFF)
+    out += struct.pack('>Q', int(account_id) & 0xFFFFFFFFFFFFFFFF)
+    out += struct.pack('>I', int(time.time() if ts is None else ts) & 0xFFFFFFFF)
+    out += struct.pack('>i', len(data))
+    out += data
+    return bytes(out)
+
+
+async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, account_id, player_region, client_version, key, iv, match_index, on_match_complete=None, bot_uid=None, cs_mode=False, mode_label='', auth_token=None):
     global _LIVE_UDP_GAMES
     _LIVE_UDP_GAMES += 1
     t0 = time.time()
@@ -3600,6 +3628,15 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
         if raw_udp_sock:
             optimize_udp_socket(raw_udp_sock)
 
+        # Match auth datagram (REF skilluse:2001) — cmd0x65 UDP session auth
+        # goes out BEFORE hello; it was skipped as "unobtainable" during the
+        # port, and matches then joined but never received own-state/round
+        # start (idle-die -> back to team).
+        if auth_token:
+            try:
+                transport.sendto(build_match_auth_datagram(auth_token, account_id, player_region), (rip, port))
+            except Exception:
+                pass
         await asyncio.sleep(bypass_hello_delay())
         hello_tag = f'{account_id}_{random.randint(1000, 9999)}'
         hello = _sync_build_hello_packet(hello_tag, udp_key_bytes, match_code)
@@ -5099,7 +5136,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     bot_state.increment_match_started()
                                 except Exception:
                                     pass
-                                new_match = asyncio.create_task(play_game(server_ip_port, thunder, sharma, udp_key, match_code, effective, current_search_region, client_version, current_key, current_iv, match_index=match_index, on_match_complete=trigger_post_match_refresh, bot_uid=uid_str, cs_mode=bool(_cs_flag), mode_label=_mode))
+                                new_match = asyncio.create_task(play_game(server_ip_port, thunder, sharma, udp_key, match_code, effective, current_search_region, client_version, current_key, current_iv, match_index=match_index, on_match_complete=trigger_post_match_refresh, bot_uid=uid_str, cs_mode=bool(_cs_flag), mode_label=_mode, auth_token=token))
                                 register_match_task(uid_str, new_match)
                                 if current_account_data and current_account_data.get('auth_uid'):
                                     register_match_task(str(current_account_data['auth_uid']), new_match)
