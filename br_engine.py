@@ -227,6 +227,39 @@ FALLBACK_PASSWORD = ''
 TEAM_MODE = True
 TEAM_SIZE = 4
 TEAM_BOTS = 4
+
+# --- GS gateway handshake (RE from global-metadata: t6305 Proto enum, CONFIRMED) ---
+# The official client announces join/start readiness to the room/gateway on the
+# functional connection. Without these the game server never issues the
+# inbound JOIN_MATCH(100) join request, so the round never starts
+# (live symptom: 2001 seq 0 while only cmd1/2/3 pings arrive).
+GS_JOIN_READY = 20            # Proto_GS_JOIN_READY         (t6305 value CONFIRMED)
+GS_START_GAME_READY = 18      # Proto_GS_START_GAME_READY   (t6305 value CONFIRMED)
+GS_HANDSHAKE_ENABLED = os.environ.get('HAZU_GS_HANDSHAKE', '1') != '0'
+_FUNC_WRITERS: Dict[str, Any] = {}   # bot_uid -> functional gateway StreamWriter
+
+
+async def gs_send_frame(bot_uid, msg_id, key, iv, region):
+    """Send a GS gateway envelope {1: msg_id} on the functional connection.
+
+    Payload is intentionally empty: metadata exposes no per-message body class
+    for these Proto ids, so no fields are invented. Disable: HAZU_GS_HANDSHAKE=0.
+    """
+    w = _FUNC_WRITERS.get(str(bot_uid))
+    if (w is None) or (not GS_HANDSHAKE_ENABLED):
+        return False
+    try:
+        pkt = create_packet(create_proto({1: int(msg_id)}).hex(),
+                            _sq_prefix('05', str(region or 'BD').upper()), key, iv)
+        w.write(pkt)
+        try:
+            await w.drain()
+        except Exception:
+            pass
+        return True
+    except Exception as _e:
+        print_info(f'[GS] send id={msg_id} failed uid={bot_uid}: {_e}')
+        return False
 USER_GAME_UID = ''
 CLAN_ID = ''
 AUTO_JOIN_CLAN = False
@@ -3496,6 +3529,14 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
     global _LIVE_UDP_GAMES
     _LIVE_UDP_GAMES += 1
     t0 = time.time()
+    # GS handshake step 1/2: announce ready-to-join on the functional gateway
+    # (Proto_GS_JOIN_READY=20) before connecting the match server.
+    if GS_HANDSHAKE_ENABLED and bot_uid:
+        try:
+            if await gs_send_frame(bot_uid, GS_JOIN_READY, key, iv, player_region):
+                print_info(f'[GS] join-ready(20) sent uid={bot_uid}')
+        except Exception as _e:
+            print_info(f'[GS] join-ready(20) failed uid={bot_uid}: {_e}')
     cs_sm = (CSMatchStateMachine(str(account_id), log=print_info)
              if cs_mode else None)
     if cs_sm is not None:
@@ -3847,6 +3888,14 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                     ack_state = 'thunder_sharma_sent'
                     print_success(f'[MATCH #{match_index}] Startup delivered')
                     _send_loading_end('startup')
+                    # GS handshake step 2/2: loading complete -> ready to start
+                    # the round (Proto_GS_START_GAME_READY=18).
+                    if GS_HANDSHAKE_ENABLED and bot_uid:
+                        try:
+                            if await gs_send_frame(bot_uid, GS_START_GAME_READY, key, iv, player_region):
+                                print_info(f'[GS] start-game-ready(18) sent uid={bot_uid}')
+                        except Exception as _e:
+                            print_info(f'[GS] start-game-ready(18) failed uid={bot_uid}: {_e}')
                     if clock_task is None:
                         clock_task = asyncio.create_task(_c2s_clock_tick_loop())
                         print_info(f'[CLOCK] #{match_index} c2s cmd2000 tick loop '
@@ -4955,6 +5004,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 async with ts['lock']:
                     my_epoch = int(ts.get('epoch', 0))
                     ts['peers'][uid_str] = {'writer': writer, 'data': current_account_data, 'key': current_key, 'iv': current_iv}
+                    _FUNC_WRITERS[uid_str] = writer   # GS gateway handshake channel
                     ts.setdefault('known_uids', set()).add(uid_str)
                     if len(ts['known_uids']) >= TEAM_BOTS:
                         ts['fixed_leader'] = min(ts['known_uids'])

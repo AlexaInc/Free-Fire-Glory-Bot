@@ -4584,9 +4584,55 @@ async def main():
             # squad started logging in with a random phone fingerprint after restart
             team_mode = _clean_mode(team.get("mode"))
             team_env = _clean_env(team.get("env"))
+            # LAUNCH GUARD: never launch accounts the fresh-login quarantine
+            # flagged (banned=True). Banned entries are swapped for clean pool
+            # picks via the sanctioned _swap_banned_accounts path; entries with
+            # no clean replacement are excluded so a banned uid can never enter
+            # a match. Squad size follows the surviving members (4 -> 3) or the
+            # squad would sit in the "forming" gate forever.
+            try:
+                _pool = []
+                if os.path.exists(ACCOUNTS_FILE):
+                    with open(ACCOUNTS_FILE, "r", encoding="utf-8") as _pf:
+                        _pool = json.load(_pf)
+                _taken = set(str(k) for k in bot_state.account_workers)
+                # seed with the squad's other members: the pool contains these
+                # very accounts, so without this a banned slot could be
+                # "replaced" by a uid already in the team (duplicate member).
+                _taken |= {str((x or {}).get('uid')) for x in team.get("accounts", []) if x}
+                _new_accs, _replaced, _dead = _swap_banned_accounts(
+                    list(team.get("accounts", [])), _pool, reg, _taken)
+                if _replaced:
+                    team["accounts"] = _new_accs
+                    try:
+                        with open(os.path.join(TEAMS_DIR, f"group_{gid}.json"), "w", encoding="utf-8") as _tf:
+                            json.dump(team, _tf, indent=2, ensure_ascii=False)
+                        print_success(f"[LAUNCH-GUARD] {gid}: replaced banned -> {_replaced}")
+                    except Exception as _pe:
+                        print_warning(f"[LAUNCH-GUARD] team persist failed: {_pe}")
+                if _dead:
+                    _dead_set = set(str(d) for d in _dead)
+                    team["accounts"] = [x for x in team.get("accounts", [])
+                                        if str((x or {}).get("uid")) not in _dead_set]
+                    print_warning(f"[LAUNCH-GUARD] {gid}: banned {_dead} has no clean replacement -> squad of {len(team.get('accounts', []))}")
+            except Exception as _ge:
+                print_warning(f"[LAUNCH-GUARD] swap pass failed: {_ge} -> banned-skip only")
+            _active_n = len(team.get("accounts", []))
+            if 0 < _active_n < br_engine.TEAM_SIZE:
+                br_engine.TEAM_SIZE = _active_n
+                br_engine.TEAM_BOTS = _active_n
+                print_warning(f"[LAUNCH-GUARD] squad gate -> {_active_n} (banned excluded)")
             for a in team.get("accounts", []):
                 uid = str(a.get("uid"))
                 pwd = str(a.get("password"))
+                # belt-and-suspenders: never launch a uid the pool flags banned
+                try:
+                    _pre = next((x for x in _pool if str(x.get("uid")) == uid), None)
+                    if (_pre is not None) and _pre.get("banned"):
+                        print_warning(f"[LAUNCH-GUARD] skip banned uid {uid} at launch")
+                        continue
+                except Exception:
+                    pass
                 if uid and pwd and uid not in bot_state.account_workers:
                     br_engine.set_account_launch_profile(uid, mode=team_mode, player_env=team_env)
                     ak_val = a.get("aes_ak")
