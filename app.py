@@ -4561,6 +4561,10 @@ async def main():
     site = aiohttp.web.TCPSite(runner, WEB_HOST, WEB_PORT)
     await site.start()
 
+    # data-upload presence channel (NetworkLogEvent) for live sessions —
+    # accounts without it get flagged "Disabling data upload"
+    asyncio.create_task(br_engine.network_log_worker())
+
     print_success(f"HAZU BOT Control Panel Online -> http://localhost:{WEB_PORT}")
     print_info(f"User Portal      : http://localhost:{WEB_PORT}/")
     print_info(f"Guild Dashboard  : http://localhost:{WEB_PORT}/dashboard")

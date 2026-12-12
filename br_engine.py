@@ -1799,6 +1799,75 @@ def _check_majorlogin_ban(proto, raw_bytes: bytes=b'') -> bool:
             return True
     return False
 
+# ==================== DATA-UPLOAD CHANNEL (NetworkLogEvent) ==========
+# The real client POSTs {cluster-host}/NetworkLogEvent during every
+# session (documented cluster endpoint family: LogEvent,
+# NetworkLogEvent — same host/auth as GetLoginData). Accounts whose
+# sessions never upload get flagged by Garena's2026 check with the
+# in-game ban reason "Disabling data upload" (permanent) — the same
+# signature regular players get when VPN/ping tools block the channel.
+# Our protocol engine never spoke this channel; these calls restore the
+# missing presence signal. Body schema is not yet RE'd (the C# client
+# code is in encrypted assets) — v1 is presence-first: the request
+# itself is what the check looks for. Cadence (60s throttle /120s
+# worker) is best-effort, not client-exact.
+_NLE_LAST: Dict[str, float] = {}
+_LIVE_SESSIONS: Dict[str, Dict[str, Any]] = {}
+NLE_MIN_INTERVAL_S = 60.0
+_NLE_LOGGED: set = set()
+
+
+async def network_log_event(uid, server_url, jwt, force=False) -> bool:
+    """Best-effort POST {server_url}/NetworkLogEvent (data upload).
+    Throttled per uid; never raises; login flow must not depend on it."""
+    key = str(uid or '')
+    if not server_url or not jwt or not key:
+        return False
+    now = time.time()
+    if not force and now - _NLE_LAST.get(key, 0.0) < NLE_MIN_INTERVAL_S:
+        return False
+    _NLE_LAST[key] = now
+    url = f"{str(server_url).rstrip('/')}/NetworkLogEvent"
+    hdrs = headers.copy()
+    hdrs['Authorization'] = f'Bearer {jwt}'
+    hdrs['Content-Type'] = 'application/octet-stream'
+    hdrs['X-GA-SV'] = str(int(time.time()))
+    try:
+        r = await client.post(url, headers=hdrs, data=b'')
+        if key not in _NLE_LOGGED or (r.status_code != 200):
+            _NLE_LOGGED.add(key)
+            if r.status_code != 200:
+                print_warning(f'[NLE] {key} NetworkLogEvent -> '
+                              f'HTTP {r.status_code}')
+            else:
+                print_info(f'[NLE] {key} data-upload present '
+                           f'(NetworkLogEvent HTTP200)')
+        return r.status_code == 200
+    except Exception as e:
+        if key not in _NLE_LOGGED:
+            _NLE_LOGGED.add(key)
+            print_warning(f'[NLE] {key} NetworkLogEvent error: {e}')
+        return False
+
+
+async def network_log_worker():
+    """Periodic data-upload presence for every live session."""
+    await asyncio.sleep(20)
+    while True:
+        try:
+            now = time.time()
+            for k in [k for k, v in _LIVE_SESSIONS.items()
+                      if now - v.get('ts', 0) > 21600]:
+                _LIVE_SESSIONS.pop(k, None)
+                _NLE_LOGGED.discard(k)
+            for uid, s in list(_LIVE_SESSIONS.items()):
+                await network_log_event(uid, s.get('server_url'),
+                                        s.get('jwt'))
+        except Exception as e:
+            print_error(f'[NLE-W] {e}')
+        await asyncio.sleep(120)
+
+
 async def send_majorlogin(data, release_version, server_url, uid=None):
     global LAST_LOGIN_ERROR
     LAST_LOGIN_ERROR = ''
@@ -5212,6 +5281,14 @@ async def process_account_uid_pass(uid, password, region_hint=None, force_fresh=
         acc_id = str(cached['account_id'])
         bot_state.register_account(uid=acc_id, nickname=cached.get('nickname', f'Player_{acc_id}'), region=cached.get('region', 'BD'), level=cached.get('level', 1), exp=cached.get('exp', 0), likes=cached.get('likes', 0), token=cached.get('token'), auth_uid=str(uid))
         _register_credentials(cached)
+        try:
+            _LIVE_SESSIONS[str(uid)] = {
+                'server_url': cached.get('server_url'),
+                'jwt': cached.get('token'),
+                'ts': time.time(),
+            }
+        except Exception:
+            pass
         return cached
     print_info(f'[LOGIN] UID {uid}...')
     try:
@@ -5267,6 +5344,19 @@ async def process_account_uid_pass(uid, password, region_hint=None, force_fresh=
         ad = {'account_id': mresp.account_id or _fb_id, 'nickname': nick, 'region': region, 'level': level, 'exp': exp, 'likes': likes, 'open_id': oid, 'access_token': at, 'platform': str(pf), 'token': mresp.token, 'server_time': mresp.server_time, 'aes_ak': mresp.aes_ak, 'iv_i': mresp.iv_i, 'functional_addrs': rp.functional_addrs or get_proto_field(dd, 14), 'informational_addrs': rp.informational_addrs or get_proto_field(dd, 32), 'release_version': rel, 'client_version': cv, 'server_url': eff_srv_url, 'login_host': str(su), 'login_payload_data': lpd_gl or lpd, 'auth_type': 'guest', 'auth_uid': uid, 'auth_password': password}
         _register_credentials(ad)
         cache_set(uid, ad)
+        # register the live session for the data-upload worker + fire an
+        # immediate NetworkLogEvent (missing channel = "Disabling data
+        # upload" bans; see network_log_event docstring)
+        _LIVE_SESSIONS[str(uid)] = {
+            'server_url': eff_srv_url,
+            'jwt': mresp.token,
+            'ts': time.time(),
+        }
+        try:
+            asyncio.ensure_future(network_log_event(
+                uid, eff_srv_url, mresp.token, force=True))
+        except Exception:
+            pass
         return ad
     except Exception as e:
         print_error(f'process_account_uid_pass: {e}')
