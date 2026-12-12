@@ -62,12 +62,18 @@ from Crypto.Util.Padding import pad, unpad
 import httpx
 from protobuf_decoder.protobuf_decoder import Parser
 
-import JXEFF_pb2
-import JXETeam_pb2
-import thunderFF_pb2
-import StartMatch_pb2
-import reqClan_pb2
-import infoClan_pb2
+try:
+    import JXEFF_pb2
+    import JXETeam_pb2
+    import thunderFF_pb2
+    import StartMatch_pb2
+    import reqClan_pb2
+    import infoClan_pb2
+except Exception as _pb_exc:  # protobuf runtime older than the pb2 gencode
+    JXEFF_pb2 = JXETeam_pb2 = thunderFF_pb2 = StartMatch_pb2 = None
+    reqClan_pb2 = infoClan_pb2 = None
+    print(f"[HAZU][WARN] protobuf modules unavailable: {_pb_exc}")
+    print("[HAZU][WARN] fix: pip install -r requirements.txt  (needs protobuf>=7.35.1)")
 from message_ids import MESSAGE_ID_TO_NAME
 from guest_generator import AccountGenerator, build_login_and_data_payloads
 
