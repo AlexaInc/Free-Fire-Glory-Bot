@@ -76,6 +76,7 @@ except Exception as _pb_exc:  # protobuf runtime older than the pb2 gencode
     print("[HAZU][WARN] fix: pip install -r requirements.txt  (needs protobuf>=7.35.1)")
 from message_ids import MESSAGE_ID_TO_NAME
 from guest_generator import AccountGenerator, build_login_and_data_payloads
+import guest_generator
 
 # ==================== CONFIGURATION ====================
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -2797,16 +2798,139 @@ async def api_create_team(request):
         return aiohttp.web.json_response({"ok": False, "error": str(e)})
 
 
+def manual_account_prepare(body: dict) -> dict:
+    """Validate an import-by-uid+password request (pure, unit-tested).
+
+    The account must already exist — created by the user in the REAL
+    game client. `env` must match where it was created: the server
+    cross-checks the login device against the account's own MajorRegister
+    blob (FIELD_22), so mobile imports need the phone's real screen/model
+    and emulator imports use the standard emulator profile.
+    Raises ValueError with a user-facing message."""
+    uid = str(body.get("uid", "")).strip()
+    pwd = str(body.get("password", "")).strip()
+    region = str(body.get("region", "")).strip().upper()
+    env = str(body.get("env", "mobile")).strip().lower()
+    if not uid or not uid.isdigit() or not (6 <= len(uid) <= 15):
+        raise ValueError("UID must be the numeric guest uid from the game client")
+    if not pwd or len(pwd) < 8:
+        raise ValueError("Guest password required (com.garena.msdk.guest_password)")
+    if region not in br_engine.REGION_LANG:
+        raise ValueError(f"Unknown region: {region}")
+    if env not in ("mobile", "emulator"):
+        raise ValueError("Login method must be 'mobile' or 'emulator'")
+    dev = body.get("device") or {}
+    if env == "emulator":
+        profile = dict(guest_generator.EMULATOR_PROFILE)
+        profile["screen_authoritative"] = False
+    else:
+        try:
+            sw = int(dev.get("screen_width") or 0)
+            sh = int(dev.get("screen_height") or 0)
+        except Exception:
+            sw = sh = 0
+        model = str(dev.get("model") or "").strip()
+        if sw <= 0 or sh <= 0 or not model:
+            raise ValueError("Mobile login needs the phone's real screen_width, "
+                             "screen_height and model (server checks them "
+                             "against this account's own registration)")
+        profile = {
+            "screen_authoritative": True,
+            "screen_width": sw,
+            "screen_height": sh,
+            "model": model,
+            "brand": str(dev.get("brand") or model.split()[0]).strip(),
+            "gpu_renderer": str(dev.get("gpu_renderer") or "").strip(),
+            "gpu_version": str(dev.get("gpu_version") or "").strip(),
+            "system_software": str(dev.get("system_software") or "").strip(),
+        }
+        if dev.get("screen_dpi"):
+            profile["screen_dpi"] = str(dev["screen_dpi"])
+        if dev.get("processor_details"):
+            profile["processor_details"] = str(dev["processor_details"])
+        if dev.get("memory"):
+            try:
+                profile["memory"] = int(dev["memory"])
+            except Exception:
+                pass
+    return {"uid": uid, "password": pwd, "region": region,
+            "env": env, "profile": profile}
+
+
 async def api_account_add(request):
+    """Import an account created in the REAL game client (uid + guest password).
+
+    Writes its device fingerprint, performs ONE fresh login (validating the
+    profile against the server — banned/abnormal feedback comes straight
+    back), then persists the pool record on success."""
     try:
         body = await request.json()
-        uid = str(body.get("uid", "")).strip()
-        pwd = str(body.get("password", "")).strip()
-        if not uid or not pwd:
-            return aiohttp.web.json_response({"status": "error", "error": "UID and password required"})
-        task = asyncio.create_task(br_engine.account_loop_guest(uid, pwd))
-        bot_state.account_workers[uid] = task
-        return aiohttp.web.json_response({"status": "ok"})
+        try:
+            prep = manual_account_prepare(body)
+        except ValueError as ve:
+            return aiohttp.web.json_response({"status": "error", "error": str(ve)})
+        uid = prep["uid"]
+        pwd = prep["password"]
+        region = prep["region"]
+        env = prep["env"]
+        profile = prep["profile"]
+        # duplicate / quarantine checks before touching anything
+        existing = []
+        try:
+            with open(guest_generator.Config.ACCOUNTS_FILE, "r",
+                      encoding="utf-8") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, list):
+                    existing = loaded
+        except Exception:
+            existing = []
+        for acc in existing:
+            if str(acc.get("uid")) == uid:
+                if acc.get("banned"):
+                    return aiohttp.web.json_response(
+                        {"status": "error",
+                         "error": "account is banned/quarantined — not added"})
+                return aiohttp.web.json_response(
+                    {"status": "error", "error": "account already added"})
+        # device fingerprint FIRST — login reads it via get_device_for_account
+        device_id = f"Google|{uuid.uuid4()}"
+        client_ip = random.choice(
+            guest_generator.REGIONAL_IPS.get(region,
+                                             guest_generator.REGIONAL_IPS["BD"]))
+        guest_generator._save_device_entry(uid, device_id, client_ip,
+                                           env=env, profile=profile)
+        # one fresh login: validates the profile against the server
+        res = await br_engine.process_account_uid_pass(
+            uid, pwd, region_hint=region, force_fresh=True)
+        if res == "BANNED":
+            return aiohttp.web.json_response(
+                {"status": "error",
+                 "error": "Garena reports this account BANNED — not added "
+                          "(it is quarantined)"})
+        if not res:
+            reason = getattr(br_engine, "LAST_LOGIN_ERROR", "") or \
+                "first login failed — see server log for the MajorLogin reason"
+            return aiohttp.web.json_response(
+                {"status": "error", "error": reason})
+        # success -> persist pool record (server-confirmed region/nick/level)
+        rec = {
+            "uid": uid,
+            "password": pwd,
+            "password_source": "manual_import",
+            "region": str(res.get("region") or region),
+            "player_env": env,
+            "status": "ACTIVE",
+            "activated": True,
+            "activation": True,
+            "banned": False,
+            "level": int(res.get("level") or 1),
+            "name": str(res.get("nickname") or f"Player_{uid}"),
+            "date_created": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        guest_generator._save_account_record(rec)
+        return aiohttp.web.json_response(
+            {"status": "ok", "nickname": rec["name"],
+             "level": rec["level"], "region": rec["region"]})
     except Exception as e:
         return aiohttp.web.json_response({"status": "error", "error": str(e)})
 

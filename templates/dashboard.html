@@ -1862,6 +1862,57 @@ html,body{max-width:100%;overflow-x:hidden}
                 <i class="fa-solid fa-key"></i> Update Password</button>
             <div id="pw-msg" class="msg"></div>
         </div>
+
+        <div class="card">
+            <div class="card-head"><div class="card-ic"><i class="fa-solid fa-user-plus"></i></div>
+                <div class="card-title">Add Account (created in-game)</div></div>
+            <div class="field" style="margin-bottom:10px"><label>Guest UID</label>
+                <input id="ma-uid" type="text" placeholder="e.g. 8557910196"></div>
+            <div class="field" style="margin-bottom:10px"><label>Guest Password</label>
+                <input id="ma-pw" type="text" placeholder="com.garena.msdk.guest_password"></div>
+            <div class="form-grid-3" style="margin-bottom:10px">
+                <div class="field"><label>Region</label>
+                    <select id="ma-region">
+                        <option value="BD">BD - Bangladesh</option>
+                        <option value="IND">IND - India</option>
+                        <option value="ID">ID - Indonesia</option>
+                        <option value="ME">ME - Middle East</option>
+                        <option value="PK">PK - Pakistan</option>
+                        <option value="VN">VN - Vietnam</option>
+                        <option value="TH">TH - Thailand</option>
+                        <option value="BR">BR - Brazil</option>
+                        <option value="NA">NA - North America</option>
+                        <option value="SG" selected>SG - Singapore</option>
+                    </select></div>
+                <div class="field"><label>Login as</label>
+                    <select id="ma-env" onchange="document.getElementById('ma-mobile-fields').style.display=this.value==='mobile'?'block':'none'">
+                        <option value="mobile" selected>Mobile</option>
+                        <option value="emulator">Emulator</option>
+                    </select></div>
+            </div>
+            <div id="ma-mobile-fields">
+                <div class="field" style="margin-bottom:8px"><label>Phone screen W × H (px)</label>
+                    <div style="display:flex;gap:8px">
+                        <input id="ma-sw" type="number" placeholder="1080">
+                        <input id="ma-sh" type="number" placeholder="2400"></div></div>
+                <div class="field" style="margin-bottom:8px"><label>Brand / Model</label>
+                    <div style="display:flex;gap:8px">
+                        <input id="ma-brand" type="text" placeholder="Samsung">
+                        <input id="ma-model" type="text" placeholder="SM-A155F"></div></div>
+                <div class="field" style="margin-bottom:8px"><label>GPU renderer (optional)</label>
+                    <input id="ma-gpu" type="text" placeholder="Mali-G52"></div>
+                <div class="field" style="margin-bottom:8px"><label>Android version (optional)</label>
+                    <input id="ma-os" type="text" placeholder="Android OS 14 / API-34"></div>
+            </div>
+            <div class="msg info" style="margin-bottom:10px">Create the guest account in the real
+                client first, then import it here. "Login as" must match where you created it
+                (phone client → Mobile, emulator → Emulator). Mobile needs the phone's real
+                screen and model — the server checks them against that account's own
+                registration. Add performs one verification login and reports the result.</div>
+            <button class="launch-btn" onclick="addManualAccount()" style="background:var(--hz-surface)">
+                <i class="fa-solid fa-user-plus"></i> Add &amp; Verify Login</button>
+            <div id="ma-msg" class="msg"></div>
+        </div>
     </div>
 
 </div>
@@ -3206,6 +3257,47 @@ async function loadHistory(){
             </div>`;
         }).join("");
     }catch(e){}
+}
+
+// Manual account import (created in the real client, uid + guest password)
+async function addManualAccount(){
+    const msg = document.getElementById('ma-msg');
+    msg.textContent = 'Verifying login…';
+    msg.className = 'msg info';
+    const env = document.getElementById('ma-env').value;
+    const body = {
+        uid: document.getElementById('ma-uid').value.trim(),
+        password: document.getElementById('ma-pw').value.trim(),
+        region: document.getElementById('ma-region').value,
+        env: env
+    };
+    if (env === 'mobile') body.device = {
+        screen_width: parseInt(document.getElementById('ma-sw').value || '0', 10),
+        screen_height: parseInt(document.getElementById('ma-sh').value || '0', 10),
+        brand: document.getElementById('ma-brand').value.trim(),
+        model: document.getElementById('ma-model').value.trim(),
+        gpu_renderer: document.getElementById('ma-gpu').value.trim(),
+        gpu_version: '',
+        system_software: document.getElementById('ma-os').value.trim()
+    };
+    try {
+        const r = await fetch('/api/account/add', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(body)
+        });
+        const j = await r.json();
+        if (j.status === 'ok') {
+            msg.textContent = '✅ Added: ' + j.nickname + ' · Lv.' + j.level + ' · ' + j.region;
+            msg.className = 'msg ok';
+        } else {
+            msg.textContent = '❌ ' + (j.error || 'failed');
+            msg.className = 'msg err';
+        }
+    } catch (e) {
+        msg.textContent = '❌ ' + e;
+        msg.className = 'msg err';
+    }
 }
 
 // Password

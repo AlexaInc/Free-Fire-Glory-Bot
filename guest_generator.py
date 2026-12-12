@@ -310,7 +310,8 @@ def _save_device_entry(uid_key: str, device_id: str, client_ip: str,
         "env": env,
     }
     if isinstance(profile, dict):
-        for k in ("processor_details", "screen_width", "screen_height", "screen_dpi", "memory"):
+        for k in ("processor_details", "screen_width", "screen_height", "screen_dpi", "memory",
+                  "screen_authoritative"):
             if profile.get(k) is not None:
                 entry[k] = profile[k]
         entry["emu"] = env == "emulator"
@@ -474,8 +475,19 @@ def build_login_and_data_payloads(
     # rejected with BR_AUTH_ABNORMAL_GAME_CLIENT. The value appears to be
     # cross-checked against the static MajorRegister device blob (FIELD_22),
     # so the pin overrides whatever screen an env profile carries.
-    major_login[12] = 1666
-    major_login[13] = 750
+    # Accounts imported from the real client (added by uid+password)
+    # carry the device blob their own MajorRegister sent — their screen
+    # must be the phone's real resolution (screen_authoritative), not
+    # our API-era pin. Everything else keeps the verified pin.
+    if (isinstance(device_profile, dict)
+            and device_profile.get("screen_authoritative")
+            and device_profile.get("screen_width")
+            and device_profile.get("screen_height")):
+        major_login[12] = int(device_profile["screen_width"])
+        major_login[13] = int(device_profile["screen_height"])
+    else:
+        major_login[12] = 1666
+        major_login[13] = 750
     major_login.update({
         3:   now_str_val,
         4:   "free fire",

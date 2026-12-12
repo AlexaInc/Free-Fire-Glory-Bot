@@ -185,6 +185,7 @@ def mode_ids(mode: str = DEFAULT_MODE):
     """-> (mode_id, match_mode, cs_flag)"""
     prof = MATCH_MODES.get(str(mode or DEFAULT_MODE).upper(), MATCH_MODES[DEFAULT_MODE])
     return prof['mode_id'], prof['match_mode'], prof['cs_flag']
+LAST_LOGIN_ERROR = ''
 ANTI_AFK_MIN_INTERVAL = 1.8
 ANTI_AFK_MAX_INTERVAL = 3.5
 # Bug A: the emulator-only ranked pool (Garena platform split) pops on a
@@ -1799,6 +1800,8 @@ def _check_majorlogin_ban(proto, raw_bytes: bytes=b'') -> bool:
     return False
 
 async def send_majorlogin(data, release_version, server_url, uid=None):
+    global LAST_LOGIN_ERROR
+    LAST_LOGIN_ERROR = ''
     try:
         url = f'{server_url}MajorLogin' if server_url.endswith('/') else f'{server_url}/MajorLogin'
         hdrs = headers.copy()
@@ -1807,7 +1810,22 @@ async def send_majorlogin(data, release_version, server_url, uid=None):
         hdrs['Host'] = 'loginbp.ppmainecoonghj.com'
         r = await client.post(url, headers=hdrs, data=data)
         if r.status_code != 200:
-            print_error(f'[MAJORLOGIN] HTTP {r.status_code}')
+            reason = ''
+            try:
+                txt = str(getattr(r, 'text', '') or '')[:200].replace('\n', ' ')
+                try:
+                    import json as _jj
+                    j = _jj.loads(txt)
+                    if isinstance(j, dict):
+                        reason = str(j.get('message') or j.get('error')
+                                     or j.get('msg') or '')
+                except Exception:
+                    reason = txt
+            except Exception:
+                reason = ''
+            LAST_LOGIN_ERROR = (f'HTTP {r.status_code}'
+                                + (f': {reason}' if reason else ''))
+            print_error(f'[MAJORLOGIN] {LAST_LOGIN_ERROR}')
             return None
         c = r.content
         if _check_majorlogin_ban(None, c):
