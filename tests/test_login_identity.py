@@ -122,8 +122,9 @@ def t_generator_builder_pins():
           f"12={_fget(fields, '12')} 13={_fget(fields, '13')}")
     check("device_id carried into field 19",
           _fget(fields, "19") == "Google|tid", repr(_fget(fields, "19")))
-    check("network type WIFI (matches registration)",
-          _fget(fields, "11") == "WIFI", repr(_fget(fields, "11")))
+    check("network type CarrierDataNetwork (captured, matches reference)",
+          _fget(fields, "11") == "CarrierDataNetwork",
+          repr(_fget(fields, "11")))
     check("open_id/region/access_token present",
           _fget(fields, "22") == "OID" and _fget(fields, "26") == "BD"
           and _fget(fields, "29") == "AT")
@@ -230,12 +231,69 @@ def t_legacy_builder_retained():
           callable(getattr(br_engine, "_build_real_login_fields", None)))
 
 
+def t_native_regional_fields_present():
+    """First-login identity: captured fields the working reference sends."""
+    from Crypto.Cipher import AES
+    from Crypto.Util.Padding import unpad
+    dev = {"screen_width": 2400, "screen_height": 1080,
+           "system_software": "Android OS 13 / API-33",
+           "processor_details": "ARM64 FP ASIMD AES | 3000 | 8",
+           "brand": "Xiaomi", "model": "2201122G"}
+    ml, ld = guest_generator.build_login_and_data_payloads(
+        "AT", "OID", "4", "1.132.21", "en", "BD",
+        client_ip="103.9.9.9", device_id="Google|tid", device_profile=dev)
+    cipher = AES.new(guest_generator.Config.AES_KEY,
+                     AES.MODE_CBC, guest_generator.Config.AES_IV)
+    fields = guest_generator.decode_protobuf_dict(unpad(cipher.decrypt(ml), 16))
+    check("MajorLogin telecom_operator=carrier (field 10)",
+          _fget(fields, "10") == "airtel", repr(_fget(fields, "10")))
+    check("MajorLogin network_operator_a=carrier (field 41)",
+          _fget(fields, "41") == "airtel", repr(_fget(fields, "41")))
+    check("net_type=CarrierDataNetwork (captured, not invented WIFI)",
+          _fget(fields, "11") == "CarrierDataNetwork",
+          repr(_fget(fields, "11")))
+    check("net_gen=Cellular/4G", _fget(fields, "42") in ("Cellular", "4G"),
+          repr(_fget(fields, "42")))
+    check("field_70 from region profile", _fget(fields, "70") == 2,
+          repr(_fget(fields, "70")))
+    check("memory_sig_94 present",
+          isinstance(_fget(fields, "94"), str)
+          and len(_fget(fields, "94")) > 40,
+          repr(_fget(fields, "94"))[:44])
+    check("field_104 from region profile", _fget(fields, "104") == 53792,
+          repr(_fget(fields, "104")))
+    check("field_105=1", _fget(fields, "105") == 1,
+          repr(_fget(fields, "105")))
+    check("hotfix URL field 106",
+          str(_fget(fields, "106") or "").startswith("https://"),
+          repr(_fget(fields, "106"))[:64])
+    check("screen pins intact after regional fields",
+          _fget(fields, "12") == 1666 and _fget(fields, "13") == 750,
+          (_fget(fields, "12"), _fget(fields, "13")))
+
+
+def t_register_cookie_and_version():
+    """Register sends the DataDome cookie; all version strings agree."""
+    with open(guest_generator.__file__, "r", encoding="utf-8") as fh:
+        src = fh.read()
+    check("DataDome cookie constant present", "GEN_SHARED_COOKIE" in src)
+    check("register headers send Cookie",
+          '"Cookie": GEN_SHARED_COOKIE' in src)
+    check("UA app version aligned to login version (no 1.134.21)",
+          "app 1.132.21" in src and "1.134.21" not in src,
+          f"stale_count={src.count('1.134.21')}")
+    check("remote_version fallback aligned to 1.132.21",
+          'or "1.132.21"' in src)
+
+
 if __name__ == "__main__":
     t_delegation()
     t_get_payload_passes_device()
     t_generator_builder_pins()
     t_cache_freshness_gate()
     t_legacy_builder_retained()
+    t_native_regional_fields_present()
+    t_register_cookie_and_version()
     print(f"\nRESULT: {PASS}/{PASS + FAIL} checks passed"
           + ("   ✅ ALL GREEN" if FAIL == 0 else f"   ❌ {FAIL} FAILED"))
     sys.exit(1 if FAIL else 0)

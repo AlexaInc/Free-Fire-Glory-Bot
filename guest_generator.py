@@ -50,7 +50,7 @@ class Config:
     CLIENT_SECRET = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
     APP_ID = 100067
     RELEASE_VER = "OB55"
-    GAME_VERSION = "1.134.21"
+    GAME_VERSION = "1.132.21"
     GAME_VERSION_CODE = "2019121229"
     GA_SV = "1794926872"
     UNITY_VERSION = "2018.4.12f1"
@@ -102,12 +102,20 @@ DEVICES = [
     ("Poco M4 Pro 5G", "Android OS 12 / API-31 (SP1A.210812.016)", "Mali-G57 MC2", "OpenGL ES 3.2"),
 ]
 
+# DataDome session cookie (captured from the working reference's guest
+# registration). The register endpoint sits behind DataDome; the native/
+# working flow always presents it.
+GEN_SHARED_COOKIE = (
+    "datadome=nmP601L~4DvFBNemgIhE2d3Y~tR68_GHUaV8WhUdKLhjg74S_YsRWpOCnYL8cNtz"
+    "58Olr_SEm1GSttQImpJO1j15k2AGGY~bFDp0hfrk6p0Dv_JZSGXJUGhhY_QsQ~5H"
+)
+
 USER_AGENTS = [
-    "GarenaMSDK/4.0.44(Redmi Note 12 Pro;Android 13;bn;BD;app 1.134.21 2019121229;)",
-    "GarenaMSDK/4.0.44(Samsung SM-M135F;Android 13;bn;BD;app 1.134.21 2019121229;)",
-    "GarenaMSDK/4.0.44(Realme RMX3630;Android 12;bn;BD;app 1.134.21 2019121229;)",
-    "GarenaMSDK/4.0.44(Vivo V2149;Android 13;en;BD;app 1.134.21 2019121229;)",
-    "GarenaMSDK/4.0.44(OnePlus CPH2411;Android 13;en;BD;app 1.134.21 2019121229;)",
+    "GarenaMSDK/4.0.44(Redmi Note 12 Pro;Android 13;bn;BD;app 1.132.21 2019121229;)",
+    "GarenaMSDK/4.0.44(Samsung SM-M135F;Android 13;bn;BD;app 1.132.21 2019121229;)",
+    "GarenaMSDK/4.0.44(Realme RMX3630;Android 12;bn;BD;app 1.132.21 2019121229;)",
+    "GarenaMSDK/4.0.44(Vivo V2149;Android 13;en;BD;app 1.132.21 2019121229;)",
+    "GarenaMSDK/4.0.44(OnePlus CPH2411;Android 13;en;BD;app 1.132.21 2019121229;)",
 ]
 
 # ============ PLAYER ENVIRONMENT PROFILES (mirrors br_engine.PLAYER_ENVS) ============
@@ -371,13 +379,13 @@ def fetch_version_config(region: str = "BD", session: Optional[requests.Session]
         f"&lang={lang}&device=android&channel=android&appstore=googleplay"
         f"&region={reg}&whitelist_version=1.3.0&whitelist_sp_version=1.0.0"
     )
-    res = ("OB55", "1.134.21", "https://loginbp.ppmainecoonghj.com/", "https://ffmconnect.ppmainecoonghj.com", app_version)
+    res = ("OB55", "1.132.21", "https://loginbp.ppmainecoonghj.com/", "https://ffmconnect.ppmainecoonghj.com", app_version)
     try:
         r = s.get(url, timeout=5, verify=False)
         if r.status_code == 200:
             j = r.json()
             server_url = j.get("server_url") or "https://loginbp.ppmainecoonghj.com/"
-            remote_version = j.get("remote_version") or "1.134.21"
+            remote_version = j.get("remote_version") or "1.132.21"
             latest_release = j.get("latest_release_version") or "OB55"
             gops = [u.strip() for u in j.get("gop_url", "").split(";") if u.strip()]
             gop_1 = gops[0] if gops else "https://ffmconnect.ppmainecoonghj.com"
@@ -511,6 +519,31 @@ def build_login_and_data_payloads(
         102: _FIELD_102_BYTES,
     })
 
+    # Native-captured regional fields — verified against the working
+    # reference builder and REGION_PROFILES captured from real client
+    # traffic. Our builder previously omitted ALL of these (an incomplete
+    # client identity at first login), and claimed "WIFI" where the
+    # captured client reports CarrierDataNetwork/Cellular.
+    try:
+        from br_engine import REGION_PROFILES as _RP
+        _prof = _RP.get(reg_upper, _RP.get('DEFAULT', {}))
+    except Exception:
+        _prof = {}
+    _carrier = str(_prof.get('carrier') or 'airtel')
+    major_login[10] = _carrier                 # telecom_operator
+    major_login[41] = _carrier                 # network_operator_a
+    major_login[11] = str(_prof.get('net_type') or 'CarrierDataNetwork')
+    major_login[42] = str(_prof.get('net_gen') or 'Cellular')
+    if _prof.get('field_70') is not None:
+        major_login[70] = int(_prof['field_70'])
+    if _prof.get('memory_sig_94'):
+        major_login[94] = str(_prof['memory_sig_94'])
+    if _prof.get('field_104') is not None:
+        major_login[104] = int(_prof['field_104'])
+    major_login[105] = 1
+    if _prof.get('hotfix_106'):
+        major_login[106] = str(_prof['hotfix_106'])
+
     # CPU-architecture coherence, same rule br_engine._build_real_login_fields uses:
     # when a full device profile supplies the processor string, the lib-path/arch
     # fields must follow it (an AMD/Intel profile must not claim an ARM64 library).
@@ -571,6 +604,10 @@ class GarenaClient:
                 "Content-Type": "application/json; charset=utf-8",
                 "User-Agent": random.choice(USER_AGENTS),
                 "Authorization": f"Signature {sig}",
+                # DataDome bot-detection cookie sent by the working
+                # reference on guest registration — registering without it
+                # flags the account at origin (first-login ban suspect).
+                "Cookie": GEN_SHARED_COOKIE,
             }
             try:
                 resp = self.session.post(url, headers=headers, data=data_str, verify=False, timeout=10)
