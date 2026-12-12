@@ -69,10 +69,20 @@ def t_send_and_throttle():
               c["url"])
         check("Bearer JWT header", c["headers"].get("Authorization")
               == "Bearer JWT.TOK", c["headers"].get("Authorization"))
-        check("octet-stream body present",
-              c["headers"].get("Content-Type") == "application/octet-stream"
-              and c["data"] == b"", (c["headers"].get("Content-Type"),
-                                     c["data"]))
+        check("form-urlencoded + Unity headers (clientbp set)",
+              c["headers"].get("Content-Type")
+              == "application/x-www-form-urlencoded"
+              and str(c["headers"].get("User-Agent", "")).startswith(
+                  "UnityPlayer/")
+              and "X-GA" in c["headers"]
+              and "ReleaseVersion" in c["headers"],
+              (c["headers"].get("Content-Type"),
+               c["headers"].get("User-Agent")))
+        body = c["data"]
+        check("encrypted protobuf envelope (non-empty, AES-block "
+              "aligned)", isinstance(body, bytes) and len(body) > 0
+              and len(body) % 16 == 0, len(body) if body is not None
+              else None)
         # second call inside the60s window is throttled
         ok2 = _run(br_engine.network_log_event(
             "8557910196", "https://clientbp.ggblueshark.com/", "JWT.TOK"))

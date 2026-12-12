@@ -1849,10 +1849,33 @@ def _network_log_hosts(region, server_url) -> list:
     return out
 
 
+def _nle_release(region) -> str:
+    """ReleaseVersion from the already-fetched config cache only (no
+    network from this path; login always warmed it)."""
+    try:
+        reg = str(region or '').upper()
+        if reg and reg in _VER_CACHE:
+            return str(_VER_CACHE[reg][0][0])
+    except Exception:
+        pass
+    return ''
+
+
+def _nle_body() -> bytes:
+    """HTTP_EventLogReq {event_type, event_payload} — the client's log
+    request contract (from the APK's global-metadata: message.
+    HTTP_EventLogReq fields event_type/event_payload). Encrypted with
+    the SAME envelope as the working ServiceMessageTypeHTTP calls
+    (GiveAccountNewbieRoles etc.): protobuf -> PKCS7 -> AES-CBC."""
+    pt = create_proto({1: 1, 2: b'{}'})   # EventType_WEAPON, empty json
+    pt = pad(pt, AES.block_size)
+    return AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(pt)
+
+
 async def network_log_event(uid, server_url, jwt, region='', force=False) -> bool:
     """Best-effort data-upload presence: POST {base}/NetworkLogEvent to
-    each candidate base (dedicated network host + cluster host).
-    Throttled per uid; never raises; login must not depend on it."""
+    each candidate base with the real client's envelope + headers
+    (exact _post_clientbp set). Throttled per uid; never raises."""
     key = str(uid or '')
     if not jwt or not key or not (server_url or region):
         return False
@@ -1860,15 +1883,34 @@ async def network_log_event(uid, server_url, jwt, region='', force=False) -> boo
     if not force and now - _NLE_LAST.get(key, 0.0) < NLE_MIN_INTERVAL_S:
         return False
     _NLE_LAST[key] = now
+    try:
+        import guest_generator as _gg
+        unity_v = str(getattr(_gg.Config, 'UNITY_VERSION', ''))
+    except Exception:
+        unity_v = ''
+    rel = _nle_release(region)
+    try:
+        body = _nle_body()
+    except Exception as e:
+        print_warning(f'[NLE] {key} body build failed: {e}')
+        return False
     sent_ok = False
     for base in _network_log_hosts(region, server_url):
         url = f"{base}/NetworkLogEvent"
-        hdrs = headers.copy()
-        hdrs['Authorization'] = f'Bearer {jwt}'
-        hdrs['Content-Type'] = 'application/octet-stream'
-        hdrs['X-GA-SV'] = str(int(time.time()))
+        hdrs = {
+            'User-Agent': f'UnityPlayer/{unity_v} (UnityWebRequest/1.0, '
+                          f'libcurl/8.5.0-DEV)',
+            'Accept': '*/*',
+            'Accept-Encoding': 'deflate, gzip',
+            'Authorization': f'Bearer {jwt}',
+            'X-GA': 'v1 1',
+            'X-GA-SV': str(int(time.time())),
+            'ReleaseVersion': rel,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'X-Unity-Version': unity_v,
+        }
         try:
-            r = await client.post(url, headers=hdrs, data=b'')
+            r = await client.post(url, headers=hdrs, data=body)
             logkey = f'{key}|{url}|{r.status_code}'
             if logkey not in _NLE_LOGGED:
                 _NLE_LOGGED.add(logkey)
