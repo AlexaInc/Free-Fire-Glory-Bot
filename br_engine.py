@@ -1815,39 +1815,77 @@ _NLE_LAST: Dict[str, float] = {}
 _LIVE_SESSIONS: Dict[str, Dict[str, Any]] = {}
 NLE_MIN_INTERVAL_S = 60.0
 _NLE_LOGGED: set = set()
+# regions where the {region}network.ggblueshark.com pattern was
+# verified against the live version config (others rely on config only)
+_NLE_HOSTS_VERIFIED = ('SG', 'BD', 'IND', 'ID')
 
 
-async def network_log_event(uid, server_url, jwt, force=False) -> bool:
-    """Best-effort POST {server_url}/NetworkLogEvent (data upload).
-    Throttled per uid; never raises; login flow must not depend on it."""
+def _network_log_hosts(region, server_url) -> list:
+    """Candidate data-upload bases, best first: the dedicated per-
+    region network_log_server from the live version config (pattern
+    fallback for verified regions), then the cluster server_url.
+    Live evidence: {server_url}/NetworkLogEvent alone returned HTTP404
+    (the cluster host does not serve it), so both are tried and each
+    status is logged once per session to converge on the working one."""
+    hosts = []
+    region = str(region or '').upper()
+    nls = ''
+    try:
+        import guest_generator as _gg
+        nls = str((getattr(_gg, '_EXTRA_CONFIG', {}) or {})
+                  .get(region, {}).get('network_log_server') or '')
+    except Exception:
+        nls = ''
+    if not nls and region in _NLE_HOSTS_VERIFIED:
+        nls = f'https://{region.lower()}network.ggblueshark.com/'
+    if nls:
+        hosts.append(str(nls).rstrip('/'))
+    if server_url:
+        hosts.append(str(server_url).rstrip('/'))
+    out = []
+    for h in hosts:
+        if h and h not in out:
+            out.append(h)
+    return out
+
+
+async def network_log_event(uid, server_url, jwt, region='', force=False) -> bool:
+    """Best-effort data-upload presence: POST {base}/NetworkLogEvent to
+    each candidate base (dedicated network host + cluster host).
+    Throttled per uid; never raises; login must not depend on it."""
     key = str(uid or '')
-    if not server_url or not jwt or not key:
+    if not jwt or not key or not (server_url or region):
         return False
     now = time.time()
     if not force and now - _NLE_LAST.get(key, 0.0) < NLE_MIN_INTERVAL_S:
         return False
     _NLE_LAST[key] = now
-    url = f"{str(server_url).rstrip('/')}/NetworkLogEvent"
-    hdrs = headers.copy()
-    hdrs['Authorization'] = f'Bearer {jwt}'
-    hdrs['Content-Type'] = 'application/octet-stream'
-    hdrs['X-GA-SV'] = str(int(time.time()))
-    try:
-        r = await client.post(url, headers=hdrs, data=b'')
-        if key not in _NLE_LOGGED or (r.status_code != 200):
-            _NLE_LOGGED.add(key)
-            if r.status_code != 200:
-                print_warning(f'[NLE] {key} NetworkLogEvent -> '
-                              f'HTTP {r.status_code}')
-            else:
-                print_info(f'[NLE] {key} data-upload present '
-                           f'(NetworkLogEvent HTTP200)')
-        return r.status_code == 200
-    except Exception as e:
-        if key not in _NLE_LOGGED:
-            _NLE_LOGGED.add(key)
-            print_warning(f'[NLE] {key} NetworkLogEvent error: {e}')
-        return False
+    sent_ok = False
+    for base in _network_log_hosts(region, server_url):
+        url = f"{base}/NetworkLogEvent"
+        hdrs = headers.copy()
+        hdrs['Authorization'] = f'Bearer {jwt}'
+        hdrs['Content-Type'] = 'application/octet-stream'
+        hdrs['X-GA-SV'] = str(int(time.time()))
+        try:
+            r = await client.post(url, headers=hdrs, data=b'')
+            logkey = f'{key}|{url}|{r.status_code}'
+            if logkey not in _NLE_LOGGED:
+                _NLE_LOGGED.add(logkey)
+                if r.status_code == 200:
+                    print_info(f'[NLE] {key} data-upload OK -> {url} '
+                               f'HTTP200')
+                else:
+                    print_warning(f'[NLE] {key} {url} -> HTTP '
+                                  f'{r.status_code}')
+            if r.status_code == 200:
+                sent_ok = True
+        except Exception as e:
+            logkey = f'{key}|{url}|ERR'
+            if logkey not in _NLE_LOGGED:
+                _NLE_LOGGED.add(logkey)
+                print_warning(f'[NLE] {key} {url} error: {e}')
+    return sent_ok
 
 
 async def network_log_worker():
@@ -1862,7 +1900,8 @@ async def network_log_worker():
                 _NLE_LOGGED.discard(k)
             for uid, s in list(_LIVE_SESSIONS.items()):
                 await network_log_event(uid, s.get('server_url'),
-                                        s.get('jwt'))
+                                        s.get('jwt'),
+                                        region=s.get('region', ''))
         except Exception as e:
             print_error(f'[NLE-W] {e}')
         await asyncio.sleep(120)
@@ -5285,6 +5324,7 @@ async def process_account_uid_pass(uid, password, region_hint=None, force_fresh=
             _LIVE_SESSIONS[str(uid)] = {
                 'server_url': cached.get('server_url'),
                 'jwt': cached.get('token'),
+                'region': str(cached.get('region') or '').upper(),
                 'ts': time.time(),
             }
         except Exception:
@@ -5350,11 +5390,13 @@ async def process_account_uid_pass(uid, password, region_hint=None, force_fresh=
         _LIVE_SESSIONS[str(uid)] = {
             'server_url': eff_srv_url,
             'jwt': mresp.token,
+            'region': str(region or region_hint or '').upper(),
             'ts': time.time(),
         }
         try:
             asyncio.ensure_future(network_log_event(
-                uid, eff_srv_url, mresp.token, force=True))
+                uid, eff_srv_url, mresp.token,
+                region=str(region or region_hint or '').upper(), force=True))
         except Exception:
             pass
         return ad

@@ -126,6 +126,50 @@ def t_error_tolerance():
         br_engine._NLE_LOGGED.update(old_logged)
 
 
+def t_dual_target_sg():
+    """SG sessions must try the dedicated sgnetwork host AND the
+    cluster host (live evidence: cluster-only -> HTTP404)."""
+    old_client = br_engine.client
+    old_last = dict(br_engine._NLE_LAST)
+    old_logged = set(br_engine._NLE_LOGGED)
+    stub = _StubClient(code=404)
+    br_engine.client = stub
+    br_engine._NLE_LAST.clear()
+    br_engine._NLE_LOGGED.clear()
+    try:
+        ok = _run(br_engine.network_log_event(
+            "u9", "https://clientbp.ggblueshark.com/", "JWT",
+            region="SG", force=True))
+        urls = [c["url"] for c in stub.calls]
+        check("two candidate hosts tried", len(urls) == 2, urls)
+        check("dedicated sgnetwork host first",
+              urls and urls[0] == "https://sgnetwork.ggblueshark.com"
+              "/NetworkLogEvent", urls[:1])
+        check("cluster host second",
+              len(urls) > 1 and urls[1] ==
+              "https://clientbp.ggblueshark.com/NetworkLogEvent", urls[1:])
+        check("all-404 -> False (no raise)", ok is False)
+        # config side-channel overrides the pattern when present
+        import guest_generator as _gg
+        _gg._EXTRA_CONFIG["SG"] = {
+            "network_log_server": "https://custom.example.net/"}
+        br_engine._NLE_LAST.clear()
+        _run(br_engine.network_log_event(
+            "u9", "https://clientbp.ggblueshark.com/", "JWT",
+            region="SG", force=True))
+        urls2 = [c["url"] for c in stub.calls][2:]
+        check("config network_log_server wins",
+              urls2 and urls2[0] ==
+              "https://custom.example.net/NetworkLogEvent", urls2[:1])
+        _gg._EXTRA_CONFIG.pop("SG", None)
+    finally:
+        br_engine.client = old_client
+        br_engine._NLE_LAST.clear()
+        br_engine._NLE_LAST.update(old_last)
+        br_engine._NLE_LOGGED.clear()
+        br_engine._NLE_LOGGED.update(old_logged)
+
+
 def t_wiring():
     src_path = os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), "br_engine.py")
@@ -134,10 +178,8 @@ def t_wiring():
     check("login path registers live session",
           "_LIVE_SESSIONS[str(uid)] = {" in src)
     check("login path fires an immediate NetworkLogEvent",
-          "network_log_event(\n                uid, eff_srv_url, "
-          "mresp.token, force=True)" in src
-          or "network_log_event(uid, eff_srv_url, mresp.token, force=True)"
-          in src)
+          "uid, eff_srv_url, mresp.token," in src
+          and "force=True" in src)
     check("worker iterates live sessions",
           "async def network_log_worker" in src
           and "for uid, s in list(_LIVE_SESSIONS.items())" in src)
@@ -152,6 +194,7 @@ def t_wiring():
 if __name__ == "__main__":
     t_send_and_throttle()
     t_error_tolerance()
+    t_dual_target_sg()
     t_wiring()
     print(f"\nRESULT: {PASS}/{PASS + FAIL} checks passed"
           + ("   ✅ ALL GREEN" if FAIL == 0 else f"   ❌ {FAIL} FAILED"))

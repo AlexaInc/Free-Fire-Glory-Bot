@@ -347,6 +347,12 @@ def generate_password() -> str:
     return hashlib.sha256((str(uuid.uuid4()) + str(time.time())).encode()).hexdigest().upper()
 
 
+# Side-channel for config fields the5-tuple return doesn't carry —
+# network_log_server (the per-region data-upload host) is read from
+# here by br_engine.network_log_event.
+_EXTRA_CONFIG: Dict[str, Dict[str, Any]] = {}
+
+
 def fetch_version_config(region: str = "BD", session: Optional[requests.Session] = None) -> Tuple[str, str, str, str, str]:
     reg = region.upper()
     if reg in _VERSION_CONFIG_CACHE:
@@ -384,6 +390,13 @@ def fetch_version_config(region: str = "BD", session: Optional[requests.Session]
             gop_1 = gops[0] if gops else "https://ffmconnect.ppmainecoonghj.com"
             if j.get("vercfg_sign"):
                 _VERCFG_SIGN_CACHE[reg] = str(j["vercfg_sign"])
+            try:
+                _EXTRA_CONFIG[reg] = {
+                    "network_log_server": str(j.get("network_log_server") or ""),
+                    "web_log_server": str(j.get("web_log_server") or ""),
+                }
+            except Exception:
+                pass
             res = (latest_release, remote_version, server_url, gop_1, app_version)
     except Exception:
         pass
