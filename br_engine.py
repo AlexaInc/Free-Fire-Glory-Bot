@@ -4692,8 +4692,12 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     await asyncio.sleep(0.02)
                 if sent_any and (cycle == 1 or cycle % 4 == 0):
                     print_info(f'[SQUAD] Sent invites -> {cnt}/{TEAM_SIZE} joined (cycle #{cycle})')
+                # Backoff: rounds past the early window slow to2s so a dead
+                # invite path cannot hammer the gateway (the minutes-long
+                # invite storm preceded a server-side team-op cooldown).
+                _iv_wait = TEAM_INVITE_CYCLE_WAIT if cycle <= 20 else 2.0
                 try:
-                    await asyncio.wait_for(ready_ev.wait(), timeout=TEAM_INVITE_CYCLE_WAIT)
+                    await asyncio.wait_for(ready_ev.wait(), timeout=_iv_wait)
                 except asyncio.TimeoutError:
                     pass
                 if heartbeat_stop.is_set():
