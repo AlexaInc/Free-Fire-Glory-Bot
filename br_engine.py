@@ -5623,6 +5623,7 @@ async def refresh_account_profile(ad_or_uid):
         pass
 
 async def process_account_uid_pass(uid, password, region_hint=None, force_fresh=False):
+    global LAST_LOGIN_ERROR
     cached = None if force_fresh else cache_get(uid)
     if cached and cached.get('token') and cached.get('access_token'):
         if DEBUG_TEAM_PACKETS:
@@ -5664,14 +5665,26 @@ async def process_account_uid_pass(uid, password, region_hint=None, force_fresh=
             lpd = await build_majorlogin_payload(oid, at, pf, cv, dev, region=region_hint)
         if not lpd:
             return None
-        # SendBeforeLoginEventLog: data-upload presence BEFORE MajorLogin
-        # with the Garena access token (real-client pre-login events;
-        # cluster auth acceptance for this token is UNKNOWN — best-effort).
+        # SAFEGUARD (ban root-cause, see report): all6 observed
+        # "protection bypass" bans happened at a full MajorLogin while the
+        # pre-login EventLogger upload (SendBeforeLoginEventLog) failed.
+        # The real client uploads it BEFORE MajorLogin — do not repeat a
+        # MajorLogin without it. Cached-token logins never ban (0/6).
+        # Break-glass override: HAZU_FORCE_LOGIN=1.
+        nle_ok = False
         try:
-            asyncio.ensure_future(network_log_event(
-                uid, su, at, region=region_hint, force=True))
+            nle_ok = bool(await asyncio.wait_for(
+                network_log_event(uid, su, at, region=region_hint, force=True),
+                timeout=10.0))
         except Exception:
-            pass
+            nle_ok = False
+        if (not nle_ok) and (os.environ.get('HAZU_FORCE_LOGIN') != '1'):
+            LAST_LOGIN_ERROR = (
+                'pre-login telemetry (NLE) failed - MajorLogin withheld to '
+                'avoid a protection-bypass ban (set HAZU_FORCE_LOGIN=1 to '
+                'override)')
+            print_error(f'[LOGIN-GUARD] {uid}: {LAST_LOGIN_ERROR}')
+            return None
         mresp = await send_majorlogin(lpd, rel, su, uid=uid)
         if mresp == 'BANNED':
             return 'BANNED'
