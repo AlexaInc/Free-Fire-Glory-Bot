@@ -246,6 +246,27 @@ SQUAD_ROOM_CONSENSUS = True
 # this is best-effort — it is logged loudly when used.
 SQUAD_SHARE_LEADER_ROOM = True
 SQUAD_LEADER_ROOM_WAIT = 3.0
+# A leader room publish older than this belongs to the PREVIOUS match (the
+# requeue cycle is ~5s). Following a stale publish splits the squad: members
+# are forced into the leader's OLD room with the OLD token while the leader
+# itself moves to the NEW room -> the server disbands within seconds and the
+# squad requeues forever (the churn that also draws ban attention).
+_LEADER_ROOM_FRESH_S = 4.0
+
+
+def _leader_room_fresh(lroom, now=None, window=None) -> bool:
+    """True only for a leader room publish from the CURRENT match."""
+    if not lroom or not isinstance(lroom, dict):
+        return False
+    try:
+        at = float(lroom.get('at') or 0)
+    except Exception:
+        return False
+    if at <= 0:
+        return False
+    win = _LEADER_ROOM_FRESH_S if window is None else float(window)
+    t = time.time() if now is None else float(now)
+    return (t - at) <= win
 TEAM_READY_DELAY = 0.1
 _accept_friend_request = True
 DEBUG_TEAM_PACKETS = False
@@ -4821,13 +4842,19 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                         }
                                         ts['match_rooms'] = rooms
                                 else:
+                                    # Only a FRESH leader publish (current match)
+                                    # may be adopted — see _LEADER_ROOM_FRESH_S.
                                     _waited_room = 0.0
-                                    while _waited_room < SQUAD_LEADER_ROOM_WAIT and not rooms.get(str(ts.get('leader_uid'))):
-                                        await asyncio.sleep(0.2)
-                                        _waited_room += 0.2
+                                    lroom = None
+                                    while _waited_room < SQUAD_LEADER_ROOM_WAIT:
                                         async with ts['lock']:
                                             rooms = ts.get('match_rooms', {}) or {}
-                                    lroom = rooms.get(str(ts.get('leader_uid')))
+                                        cand = rooms.get(str(ts.get('leader_uid')))
+                                        if _leader_room_fresh(cand):
+                                            lroom = cand
+                                            break
+                                        await asyncio.sleep(0.2)
+                                        _waited_room += 0.2
                                     if lroom:
                                         same = (str(lroom.get('match_code')) == str(match_code)
                                                 and str(lroom.get('server_ip_port')) == str(server_ip_port))
