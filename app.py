@@ -2338,7 +2338,8 @@ async def account_loop_guest(uid: str, password: str, region_override: Optional[
 # ==================== FOUR-ACCOUNT SQUAD CREATION ====================
 async def create_four_accounts(region: str, clan_id: str, count: int = 4, password_prefix: str = "STR",
                             owner_username: Optional[str] = None, mode: str = DEFAULT_MODE,
-                            player_env: str = DEFAULT_ENV, allow_pool: bool = True):
+                            player_env: str = DEFAULT_ENV, allow_pool: bool = True,
+                            selected: Optional[list] = None):
     bot_state.creating = True
     bot_state.create_progress = []
     bot_state.create_meta = {
@@ -2381,8 +2382,12 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         # the pool keeps hundreds of already-verified accounts; their JWTs
         # are refreshed by the normal login path anyway.
         accounts = []
+        if selected:
+            accounts = [a for a in selected if isinstance(a, dict)]
+            _prog(f"[SELECTED] Using {len(accounts)} user-selected accounts "
+                  f"(pool lookup and generation skipped)")
         try:
-            if allow_pool and os.path.exists(ACCOUNTS_FILE):
+            if (not selected) and allow_pool and os.path.exists(ACCOUNTS_FILE):
                 with open(ACCOUNTS_FILE, "r", encoding="utf-8") as _pf:
                     _pool = json.load(_pf)
                 if isinstance(_pool, list):
@@ -2780,6 +2785,75 @@ async def api_logs_clear(request):
     return aiohttp.web.json_response({"ok": True})
 
 
+def _taken_uids() -> set:
+    """Uids already used by a running worker or a saved squad."""
+    taken = set()
+    for _k in getattr(bot_state, "account_workers", {}):
+        taken.add(str(_k))
+    try:
+        for _gf in os.listdir(TEAMS_DIR):
+            if not _gf.startswith("group_"):
+                continue
+            try:
+                with open(os.path.join(TEAMS_DIR, _gf), "r",
+                          encoding="utf-8") as _g:
+                    _ga = json.load(_g)
+                for _rec in (_ga.get("accounts") or []):
+                    taken.add(str(_rec.get("uid") or ""))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return taken
+
+
+def selected_accounts_prepare(uids, pool, taken) -> list:
+    """Pure (unit-tested): pick exactly4 valid records for a
+    user-selected squad. All must be ACTIVE, unbanned, free, with a
+    stored password, and share ONE region and ONE login env.
+    Returns the records in the given order. Raises ValueError."""
+    if not isinstance(uids, (list, tuple)):
+        raise ValueError("uids must be a list")
+    cleaned = []
+    for u in uids:
+        s = str(u).strip()
+        if s and s not in cleaned:
+            cleaned.append(s)
+    if len(cleaned) != 4:
+        raise ValueError(
+            f"Select exactly 4 accounts (got {len(cleaned)} after de-dup)")
+    by_uid = {str(a.get("uid")): a for a in pool
+              if isinstance(a, dict) and a.get("uid")}
+    taken_s = {str(t) for t in taken}
+    recs = []
+    for uid in cleaned:
+        a = by_uid.get(uid)
+        if not a:
+            raise ValueError(f"Account {uid} not found in pool")
+        if a.get("banned"):
+            raise ValueError(f"Account {uid} is banned/quarantined")
+        if str(a.get("status", "")).upper() != "ACTIVE":
+            raise ValueError(
+                f"Account {uid} is not ACTIVE (status={a.get('status')})")
+        if uid in taken_s:
+            raise ValueError(
+                f"Account {uid} is already in use (worker or squad)")
+        if not str(a.get("password") or "").strip():
+            raise ValueError(f"Account {uid} has no stored password")
+        recs.append(a)
+    regions = {str(a.get("region", "")).upper() for a in recs}
+    if len(regions) != 1:
+        raise ValueError(
+            "All selected accounts must share one region "
+            f"(got {', '.join(sorted(regions))})")
+    envs = {str(a.get("player_env") or "mobile").lower() for a in recs}
+    if len(envs) != 1:
+        raise ValueError(
+            "All selected accounts must share one login env "
+            f"(got {', '.join(sorted(envs))})")
+    return recs
+
+
 async def api_create_team(request):
     try:
         body = await request.json()
@@ -2792,6 +2866,33 @@ async def api_create_team(request):
             return aiohttp.web.json_response({"ok": False, "error": "Creation already in progress"})
         count = max(1, min(4, count))
         allow_pool = bool(body.get("pool", True))
+        uids = body.get("uids")
+        if uids:
+            # Squad from USER-SELECTED accounts: no pool auto-pick, no
+            # generation — region/env are derived from the records.
+            pool = []
+            try:
+                with open(ACCOUNTS_FILE, "r", encoding="utf-8") as _pf:
+                    _pl = json.load(_pf)
+                    if isinstance(_pl, list):
+                        pool = _pl
+            except Exception:
+                pool = []
+            try:
+                selected = selected_accounts_prepare(uids, pool, _taken_uids())
+            except ValueError as ve:
+                return aiohttp.web.json_response(
+                    {"ok": False, "error": str(ve)})
+            region = str(selected[0].get("region") or region).upper()
+            player_env = str(selected[0].get("player_env")
+                              or player_env).lower()
+            asyncio.create_task(create_four_accounts(
+                region, clan_id, len(selected), "STR", mode=mode,
+                player_env=player_env, allow_pool=False, selected=selected))
+            return aiohttp.web.json_response(
+                {"ok": True,
+                 "msg": f"Creating squad from {len(selected)} selected "
+                        f"{region} accounts..."})
         asyncio.create_task(create_four_accounts(region, clan_id, count, "STR", mode=mode, player_env=player_env, allow_pool=allow_pool))
         return aiohttp.web.json_response({"ok": True, "msg": f"Creating {count} HAZU bots for {region}..."})
     except Exception as e:
@@ -2926,11 +3027,55 @@ async def api_account_add(request):
             "level": int(res.get("level") or 1),
             "name": str(res.get("nickname") or f"Player_{uid}"),
             "date_created": time.strftime("%Y-%m-%d %H:%M:%S"),
+            # session fields so pool/squad creation can pre-seed the
+            # cache exactly like generated records do
+            "account_id": str(res.get("account_id") or ""),
+            "jwt_token": str(res.get("token") or ""),
+            "server_url": str(res.get("server_url") or ""),
+            "server_time": int(res.get("server_time") or time.time()),
+            "aes_ak": res.get("aes_ak", ""),
+            "iv_i": res.get("iv_i", ""),
+            "functional_addrs": str(res.get("functional_addrs") or ""),
+            "informational_addrs": str(res.get("informational_addrs") or ""),
+            "open_id": str(res.get("open_id") or ""),
+            "access_token": str(res.get("access_token") or ""),
         }
         guest_generator._save_account_record(rec)
         return aiohttp.web.json_response(
             {"status": "ok", "nickname": rec["name"],
              "level": rec["level"], "region": rec["region"]})
+    except Exception as e:
+        return aiohttp.web.json_response({"status": "error", "error": str(e)})
+
+
+async def api_accounts_list(request):
+    """Pool listing for the 'squad from selected accounts' UI."""
+    try:
+        pool = []
+        try:
+            with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, list):
+                    pool = loaded
+        except Exception:
+            pool = []
+        taken = _taken_uids()
+        out = []
+        for a in pool:
+            if not isinstance(a, dict) or not a.get("uid"):
+                continue
+            out.append({
+                "uid": str(a.get("uid")),
+                "name": str(a.get("name") or ""),
+                "region": str(a.get("region") or "").upper(),
+                "level": int(a.get("level") or 1),
+                "status": str(a.get("status") or ""),
+                "env": str(a.get("player_env") or "mobile"),
+                "banned": bool(a.get("banned")),
+                "taken": str(a.get("uid")) in taken,
+            })
+        return aiohttp.web.json_response(
+            {"status": "ok", "accounts": out})
     except Exception as e:
         return aiohttp.web.json_response({"status": "error", "error": str(e)})
 
@@ -4357,6 +4502,7 @@ def create_web_app() -> aiohttp.web.Application:
     # Account and Squad APIs
     app.router.add_post("/api/create_team", api_create_team)
     app.router.add_post("/api/account/add", api_account_add)
+    app.router.add_post("/api/accounts/list", api_accounts_list)
     app.router.add_post("/api/account/delete", api_account_delete)
     app.router.add_post("/api/account/refresh", api_account_refresh)
     app.router.add_post("/api/account/pause", api_account_pause)

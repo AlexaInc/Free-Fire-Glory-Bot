@@ -1913,6 +1913,22 @@ html,body{max-width:100%;overflow-x:hidden}
                 <i class="fa-solid fa-user-plus"></i> Add &amp; Verify Login</button>
             <div id="ma-msg" class="msg"></div>
         </div>
+
+        <div class="card">
+            <div class="card-head"><div class="card-ic"><i class="fa-solid fa-people-group"></i></div>
+                <div class="card-title">Squad from Selected Accounts</div></div>
+            <div class="msg info" style="margin-bottom:8px">Pick exactly 4 ACTIVE, unbanned accounts
+                of the same region and login env, then create the squad straight from them —
+                no pool auto-pick, no generation. Mode/guild come from the Home form.</div>
+            <div style="display:flex;gap:8px;margin-bottom:8px">
+                <button class="launch-btn" onclick="loadSelAccounts()" style="background:var(--hz-surface)">
+                    <i class="fa-solid fa-rotate"></i> Refresh</button>
+                <button class="launch-btn" id="sel-create-btn" onclick="createSquadFromSelected()" disabled>
+                    <i class="fa-solid fa-people-group"></i> Create Squad (<span id="sel-count">0</span>/4)</button>
+            </div>
+            <div id="sel-list" class="msg">Loading accounts…</div>
+            <div id="sel-msg" class="msg"></div>
+        </div>
     </div>
 
 </div>
@@ -3299,6 +3315,89 @@ async function addManualAccount(){
         msg.className = 'msg err';
     }
 }
+
+// Squad from selected accounts
+let SEL_ACCOUNTS = [];
+async function loadSelAccounts(){
+    const box = document.getElementById('sel-list');
+    try {
+        const r = await fetch('/api/accounts/list', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: '{}'
+        });
+        const j = await r.json();
+        if (j.status !== 'ok') {
+            box.textContent = '❌ ' + (j.error || 'load failed');
+            box.className = 'msg err';
+            return;
+        }
+        SEL_ACCOUNTS = (j.accounts || []).filter(a =>
+            !a.banned && String(a.status).toUpperCase() === 'ACTIVE');
+        if (!SEL_ACCOUNTS.length) {
+            box.textContent = 'No ACTIVE unbanned accounts in the pool yet.';
+            box.className = 'msg';
+            return;
+        }
+        box.className = '';
+        box.innerHTML = SEL_ACCOUNTS.map(a =>
+            `<label style="display:flex;gap:8px;align-items:center;padding:4px 6px;cursor:${a.taken ? 'not-allowed' : 'pointer'};opacity:${a.taken ? 0.45 : 1}">
+                <input type="checkbox" value="${escAttr(a.uid)}" ${a.taken ? 'disabled' : ''} onchange="updateSelCount()">
+                <span style="min-width:96px">${escAttr(a.uid)}</span>
+                <span style="flex:1">${escAttr(a.name || '—')}</span>
+                <span>${escAttr(a.region)} · Lv.${a.level} · ${escAttr(a.env)}${a.taken ? ' · in use' : ''}</span>
+            </label>`).join('');
+        updateSelCount();
+    } catch (e) {
+        box.textContent = '❌ ' + e;
+        box.className = 'msg err';
+    }
+}
+function selectedUids(){
+    return Array.from(document.querySelectorAll('#sel-list input[type=checkbox]:checked'))
+        .map(c => c.value);
+}
+function updateSelCount(){
+    const n = selectedUids().length;
+    document.getElementById('sel-count').textContent = n;
+    document.getElementById('sel-create-btn').disabled = (n !== 4);
+}
+async function createSquadFromSelected(){
+    const msg = document.getElementById('sel-msg');
+    const uids = selectedUids();
+    if (uids.length !== 4) {
+        msg.textContent = '❌ select exactly 4 accounts';
+        msg.className = 'msg err';
+        return;
+    }
+    msg.textContent = 'Creating squad…';
+    msg.className = 'msg info';
+    try {
+        const body = {
+            uids: uids,
+            mode: (document.getElementById('g-mode') || {}).value || 'CS_NORMAL',
+            clan_id: ((document.getElementById('g-clan') || {}).value || '').trim()
+        };
+        const r = await fetch('/api/create_team', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(body)
+        });
+        const j = await r.json();
+        if (j.ok) {
+            msg.textContent = '✅ ' + (j.msg || 'started');
+            msg.className = 'msg ok';
+            loadSelAccounts();
+        } else {
+            msg.textContent = '❌ ' + (j.error || 'failed');
+            msg.className = 'msg err';
+        }
+    } catch (e) {
+        msg.textContent = '❌ ' + e;
+        msg.className = 'msg err';
+    }
+}
+window.addEventListener('load', () => { try { loadSelAccounts(); } catch (e) {} });
 
 // Password
 async function changePassword(){
