@@ -674,6 +674,11 @@ AES_IV = b'6oyZDr22E3ychjM%'
 AUTH_CMD = 0x65
 AUTH_AES_KEY = bytes(16)
 AUTH_AES_IV = bytes(16)
+# C2S clock sync (REF/ZX audit): UDP_SYNC_SERVER_TIME cmd2000 every ~1.85s,
+# body=uleb(tick), tick starts 0 and +=60 per tick; msg_key 0x68.
+CMD_CLOCK_TICK = 2000
+C2S_CLOCK_TICK_SECONDS = 1.85
+C2S_CLOCK_TICK_STEP = 60
 CRC7_TABLE = bytes([0, 9, 18, 27, 36, 45, 54, 63, 72, 65, 90, 83, 108, 101, 126, 119, 25, 16, 11, 2, 61, 52, 47, 38, 81, 88, 67, 74, 117, 124, 103, 110, 50, 59, 32, 41, 22, 31, 4, 13, 122, 115, 104, 97, 94, 87, 76, 69, 43, 34, 57, 48, 15, 6, 29, 20, 99, 106, 113, 120, 71, 78, 85, 92, 100, 109, 118, 127, 64, 73, 82, 91, 44, 37, 62, 55, 8, 1, 26, 19, 125, 116, 111, 102, 89, 80, 75, 66, 53, 60, 39, 46, 17, 24, 3, 10, 86, 95, 68, 77, 114, 123, 96, 105, 30, 23, 12, 5, 58, 51, 40, 33, 79, 70, 93, 84, 107, 98, 121, 112, 7, 14, 21, 28, 35, 42, 49, 56, 65, 72, 83, 90, 101, 108, 119, 126, 9, 0, 27, 18, 45, 36, 63, 54, 88, 81, 74, 67, 124, 117, 110, 103, 16, 25, 2, 11, 52, 61, 38, 47, 115, 122, 97, 104, 87, 94, 69, 76, 59, 50, 41, 32, 31, 22, 13, 4, 106, 99, 120, 113, 78, 71, 92, 85, 34, 43, 48, 57, 6, 15, 20, 29, 37, 44, 55, 62, 1, 8, 19, 26, 109, 100, 127, 118, 73, 64, 91, 82, 60, 53, 46, 39, 24, 17, 10, 3, 116, 125, 102, 111, 80, 89, 66, 75, 23, 30, 5, 12, 51, 58, 33, 40, 95, 86, 77, 68, 123, 114, 105, 96, 14, 7, 28, 21, 42, 35, 56, 49, 70, 79, 84, 93, 98, 107, 112, 121])
 _DELTA = 2654435769
 _ROUNDS = 16
@@ -3482,6 +3487,31 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                 print_info(f'[LOADING_END] #{match_index} cmd899 sent ({point})')
             except Exception:
                 pass
+
+        clock_task = None
+
+        async def _c2s_clock_tick_loop():
+            """C2S UDP_SYNC_SERVER_TIME (cmd2000) — REF/ZX: the phone sends
+            this every ~1.85s with body=uleb(tick) (0, 60, 120, ...).
+            Bounded and tied to ping_stop so it dies with the match."""
+            tick = 0
+            _n = 0
+            while (not ping_stop.is_set()) and _n < 900:
+                try:
+                    if transport is not None:
+                        pkt = _sync_build_packet(104, nr_mask_s, 0, CMD_CLOCK_TICK,
+                                                 None, 1, _sync_uleb_encode(tick),
+                                                 udp_key_bytes)
+                        transport.sendto(pkt, (rip, port))
+                except Exception:
+                    pass
+                tick += C2S_CLOCK_TICK_STEP
+                _n += 1
+                try:
+                    await asyncio.wait_for(ping_stop.wait(),
+                                           timeout=C2S_CLOCK_TICK_SECONDS)
+                except asyncio.TimeoutError:
+                    pass
         ack_state = 'waiting_for_hello_reply'
         thunder_sent = False
         join_match_rcv = False
@@ -3742,7 +3772,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                         print_warning(f'[CS-SKILL] {e}')
 
         async def send_startup():
-            nonlocal ack_state, thunder_sent
+            nonlocal ack_state, thunder_sent, clock_task
             if thunder_sent:
                 return
             async with send_lock:
@@ -3760,6 +3790,11 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                     ack_state = 'thunder_sharma_sent'
                     print_success(f'[MATCH #{match_index}] Startup delivered')
                     _send_loading_end('startup')
+                    if clock_task is None:
+                        clock_task = asyncio.create_task(_c2s_clock_tick_loop())
+                        print_info(f'[CLOCK] #{match_index} c2s cmd2000 tick loop '
+                                   f'started ({C2S_CLOCK_TICK_SECONDS:g}s, '
+                                   f'step{C2S_CLOCK_TICK_STEP})')
                     if cs_sm is not None:
                         cs_sm.on_joined()
                         _to_cancel.append(asyncio.create_task(skill_loop()))
