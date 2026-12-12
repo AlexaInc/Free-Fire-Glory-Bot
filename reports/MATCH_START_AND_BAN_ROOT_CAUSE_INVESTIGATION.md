@@ -144,7 +144,11 @@ No project was copied. Only protocol *facts* (frame parameters, sequences) were 
 
 ## 11. Remaining blockers
 
-1. **Live round-start acceptance** — dual-899 build must show S2C2001 own-state + a playing match (§7 last row).
+1. **Live round-start acceptance** — dual-899 build must show S2C2001 own-state + a playing match (§7 last row). **Currently blocked one step earlier: squad invite delivery.**
+   - **Evidence (FRAME_LOG, na-899pair2):** all inbound `05`-prefix team frames (122× len15, 4× len23) arrive **only at the leader**; members receive **zero** `05` frames → the server does not route the leader's invites to the members.
+   - **Decoded server replies (protobuf):** every invite → `{1: <session-varint f2bfe7a648>, 2: 2}` (×122); every create_team → `{1: <same session varint>, 2: 5, 4: 41, 5: <6B>}` (×4). Result codes 2/5 have **no legend**: `ErrCode` t6306 only defines SUSS=0/ROOMFULL=16 → **UNKNOWN semantics**.
+   - **Timeline:** delivery worked at 17:27 and 17:45 (TEAM-IN receipts in log); failed from 18:18 onward, after the previous process emitted a minutes-long ~4/s invite storm (thousands of invites) before being stopped. `INFERRED (medium): server-side team-operation cooldown/rate-limit on these accounts or a stale leader room`. An 11-minute rest did not clear it; an invite-round backoff (`5712bcd`) now prevents re-hammering while it clears.
+   - REF contains an orphaned `send_op31` (`{1:31,2:{1:group_id}}`) that is never called — semantics unknown, **not adopted** (no speculative packets).
 2. **4-player squad:** pool contains exactly 4 NA accounts, 1 banned → only 3 eligible. Restoring 4 requires a **new legitimate NA account** (added through the sanctioned add-account path *after* NLE works). No bypass attempted; banned account reported ineligible.
 3. **NLE upload failure (404/503)** — blocks cold logins (by design now) and is the inferred ban link. Needs endpoint/header verification from an unblocked network (user home-IP curl pending) or a client packet capture.
 4. **Post-match invite wedge** (1/3 join, sub-second cycle spam) observed once — restart cleared it; root cause not investigated (no code change made).
