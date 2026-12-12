@@ -111,11 +111,11 @@ GEN_SHARED_COOKIE = (
 )
 
 USER_AGENTS = [
-    "GarenaMSDK/4.0.44(Redmi Note 12 Pro;Android 13;bn;BD;app 1.132.21 2019121229;)",
-    "GarenaMSDK/4.0.44(Samsung SM-M135F;Android 13;bn;BD;app 1.132.21 2019121229;)",
-    "GarenaMSDK/4.0.44(Realme RMX3630;Android 12;bn;BD;app 1.132.21 2019121229;)",
-    "GarenaMSDK/4.0.44(Vivo V2149;Android 13;en;BD;app 1.132.21 2019121229;)",
-    "GarenaMSDK/4.0.44(OnePlus CPH2411;Android 13;en;BD;app 1.132.21 2019121229;)",
+    "GarenaMSDK/4.0.44(Redmi Note 12 Pro;Android 13;bn;BD;app 1.134.21 2019121229;)",
+    "GarenaMSDK/4.0.44(Samsung SM-M135F;Android 13;bn;BD;app 1.134.21 2019121229;)",
+    "GarenaMSDK/4.0.44(Realme RMX3630;Android 12;bn;BD;app 1.134.21 2019121229;)",
+    "GarenaMSDK/4.0.44(Vivo V2149;Android 13;en;BD;app 1.134.21 2019121229;)",
+    "GarenaMSDK/4.0.44(OnePlus CPH2411;Android 13;en;BD;app 1.134.21 2019121229;)",
 ]
 
 # ============ PLAYER ENVIRONMENT PROFILES (mirrors br_engine.PLAYER_ENVS) ============
@@ -519,30 +519,13 @@ def build_login_and_data_payloads(
         102: _FIELD_102_BYTES,
     })
 
-    # Native-captured regional fields — verified against the working
-    # reference builder and REGION_PROFILES captured from real client
-    # traffic. Our builder previously omitted ALL of these (an incomplete
-    # client identity at first login), and claimed "WIFI" where the
-    # captured client reports CarrierDataNetwork/Cellular.
-    try:
-        from br_engine import REGION_PROFILES as _RP
-        _prof = _RP.get(reg_upper, _RP.get('DEFAULT', {}))
-    except Exception:
-        _prof = {}
-    _carrier = str(_prof.get('carrier') or 'airtel')
-    major_login[10] = _carrier                 # telecom_operator
-    major_login[41] = _carrier                 # network_operator_a
-    major_login[11] = str(_prof.get('net_type') or 'CarrierDataNetwork')
-    major_login[42] = str(_prof.get('net_gen') or 'Cellular')
-    if _prof.get('field_70') is not None:
-        major_login[70] = int(_prof['field_70'])
-    if _prof.get('memory_sig_94'):
-        major_login[94] = str(_prof['memory_sig_94'])
-    if _prof.get('field_104') is not None:
-        major_login[104] = int(_prof['field_104'])
-    major_login[105] = 1
-    if _prof.get('hotfix_106'):
-        major_login[106] = str(_prof['hotfix_106'])
+    # NOTE (effe9fd regression, reverted): adding REGION_PROFILE fields
+    # here (10/41/11/42/70/94/104/105/106) triggered
+    # BR_AUTH_ABNORMAL_GAME_CLIENT — the server cross-checks these
+    # against the static MajorRegister FIELD_22 device blob (same
+    # strictness as the screen pin below), and profile-derived values
+    # are foreign to each account's registered blob. Do not re-add
+    # without a coherent per-account MajorRegister+login capture.
 
     # CPU-architecture coherence, same rule br_engine._build_real_login_fields uses:
     # when a full device profile supplies the processor string, the lib-path/arch

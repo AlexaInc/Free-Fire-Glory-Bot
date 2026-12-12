@@ -122,9 +122,8 @@ def t_generator_builder_pins():
           f"12={_fget(fields, '12')} 13={_fget(fields, '13')}")
     check("device_id carried into field 19",
           _fget(fields, "19") == "Google|tid", repr(_fget(fields, "19")))
-    check("network type CarrierDataNetwork (captured, matches reference)",
-          _fget(fields, "11") == "CarrierDataNetwork",
-          repr(_fget(fields, "11")))
+    check("network type WIFI (matches registration)",
+          _fget(fields, "11") == "WIFI", repr(_fget(fields, "11")))
     check("open_id/region/access_token present",
           _fget(fields, "22") == "OID" and _fget(fields, "26") == "BD"
           and _fget(fields, "29") == "AT")
@@ -232,7 +231,8 @@ def t_legacy_builder_retained():
 
 
 def t_native_regional_fields_present():
-    """First-login identity: captured fields the working reference sends."""
+    """Working login config: NO foreign profile fields (FIELD_22
+    cross-check rejects them with BR_AUTH_ABNORMAL_GAME_CLIENT)."""
     from Crypto.Cipher import AES
     from Crypto.Util.Padding import unpad
     dev = {"screen_width": 2400, "screen_height": 1080,
@@ -245,44 +245,44 @@ def t_native_regional_fields_present():
     cipher = AES.new(guest_generator.Config.AES_KEY,
                      AES.MODE_CBC, guest_generator.Config.AES_IV)
     fields = guest_generator.decode_protobuf_dict(unpad(cipher.decrypt(ml), 16))
-    check("MajorLogin telecom_operator=carrier (field 10)",
-          _fget(fields, "10") == "airtel", repr(_fget(fields, "10")))
-    check("MajorLogin network_operator_a=carrier (field 41)",
-          _fget(fields, "41") == "airtel", repr(_fget(fields, "41")))
-    check("net_type=CarrierDataNetwork (captured, not invented WIFI)",
-          _fget(fields, "11") == "CarrierDataNetwork",
-          repr(_fget(fields, "11")))
-    check("net_gen=Cellular/4G", _fget(fields, "42") in ("Cellular", "4G"),
+    # the accepted payload family: WIFI + original _REAL_CLIENT_PROFILE
+    # values (overwriting94/104/105/106 with REGION_PROFILES values
+    # triggered BR_AUTH_ABNORMAL_GAME_CLIENT via the FIELD_22 check)
+    check("net_type=WIFI (accepted config, not profile Carrier)",
+          _fget(fields, "11") == "WIFI", repr(_fget(fields, "11")))
+    check("net_type_a=WIFI", _fget(fields, "42") == "WIFI",
           repr(_fget(fields, "42")))
-    check("field_70 from region profile", _fget(fields, "70") == 2,
-          repr(_fget(fields, "70")))
-    check("memory_sig_94 present",
-          isinstance(_fget(fields, "94"), str)
-          and len(_fget(fields, "94")) > 40,
+    for k in ("10", "41", "70"):
+        check(f"field {k} absent (never part of this builder)",
+              _fget(fields, k) is None, repr(_fget(fields, k)))
+    check("memory_sig_94 original value kept",
+          str(_fget(fields, "94") or "").startswith("KqsHT"),
           repr(_fget(fields, "94"))[:44])
-    check("field_104 from region profile", _fget(fields, "104") == 53792,
+    check("field_104 original25589 kept", _fget(fields, "104") == 25589,
           repr(_fget(fields, "104")))
-    check("field_105=1", _fget(fields, "105") == 1,
+    check("field_105=1 original", _fget(fields, "105") == 1,
           repr(_fget(fields, "105")))
-    check("hotfix URL field 106",
-          str(_fget(fields, "106") or "").startswith("https://"),
-          repr(_fget(fields, "106"))[:64])
-    check("screen pins intact after regional fields",
+    check("field_106 original hotfix hash kept",
+          "a4332cb1c1a84e51dd77441e4856ed5a"
+          in str(_fget(fields, "106") or ""),
+          repr(_fget(fields, "106"))[:72])
+    check("screen pins intact",
           _fget(fields, "12") == 1666 and _fget(fields, "13") == 750,
           (_fget(fields, "12"), _fget(fields, "13")))
 
 
 def t_register_cookie_and_version():
-    """Register sends the DataDome cookie; all version strings agree."""
+    """Register sends the DataDome cookie; UA matches the live version."""
     with open(guest_generator.__file__, "r", encoding="utf-8") as fh:
         src = fh.read()
     check("DataDome cookie constant present", "GEN_SHARED_COOKIE" in src)
     check("register headers send Cookie",
           '"Cookie": GEN_SHARED_COOKIE' in src)
-    check("UA app version aligned to login version (no 1.134.21)",
-          "app 1.132.21" in src and "1.134.21" not in src,
-          f"stale_count={src.count('1.134.21')}")
-    check("remote_version fallback aligned to 1.132.21",
+    # live remote_version is 1.134.21 — UA must match the generation
+    # payload's game_version (1.132.21 UA caused BR_AUTH_ABNORMAL_GAME_CLIENT)
+    check("UA app version matches live version (app 1.134.21)",
+          "app 1.134.21" in src, f"count={src.count('app 1.134.21')}")
+    check("dead-API remote_version fallback aligned to 1.132.21",
           'or "1.132.21"' in src)
 
 
