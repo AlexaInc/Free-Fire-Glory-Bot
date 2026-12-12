@@ -820,8 +820,10 @@ class GarenaClient:
         }
         try:
             r = self.session.post(url, headers=hdrs, data=payload, verify=False, timeout=8)
+            self.last_status = int(r.status_code)
             return r.status_code == 200
         except Exception:
+            self.last_status = 0
             return False
 
     def give_account_newbie_roles(self, jwt_token: str, server_url: str,

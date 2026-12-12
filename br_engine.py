@@ -1028,6 +1028,100 @@ def cache_set(uid, data):
     if DEBUG_TEAM_PACKETS:
         print_success(f'[CACHE] Saved UID {uid}')
 
+def mark_account_banned(uid, raw=b'', where=''):
+    """Quarantine an account Garena reported as banned (oauth/majorlogin).
+
+    Records only what the SERVER said — never modifies ban state. Flags the
+    accounts.json record so pool selection and team restart skip it instead
+    of hammering clientbp/majorlogin with a dead account (which produced the
+    401 equip storms and feeds abuse signals). Best-effort reason extraction
+    from the raw response (MajorLogin ban bodies carry the literal string
+    field 'Protection Bypass').
+    """
+    uid = str(uid)
+    meta = {'banned': True,
+            'banned_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
+            'ban_source': str(where or 'login')}
+    try:
+        if isinstance(raw, (bytes, bytearray)):
+            text = bytes(raw).decode('utf-8', 'ignore').lower()
+        else:
+            text = str(raw or '').lower()
+        meta['ban_reason'] = 'banned'
+        for w in ('protection bypass', 'suspend', 'frozen', 'freeze',
+                  'terminated', 'blocked', 'disabled', 'restricted'):
+            if w in text:
+                meta['ban_reason'] = w
+                break
+    except Exception:
+        meta['ban_reason'] = 'banned'
+    try:
+        with open(ACCOUNTS_FILE, 'r', encoding='utf-8') as f:
+            accs = json.load(f)
+        hit = False
+        for a in accs:
+            if isinstance(a, dict) and (str(a.get('uid')) == uid or str(a.get('account_id')) == uid):
+                a.update(meta)
+                hit = True
+        if hit:
+            with open(ACCOUNTS_FILE, 'w', encoding='utf-8') as f:
+                json.dump(accs, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print_warning(f'[QUARANTINE] could not flag {uid} in pool: {e}')
+    print_error(f'[QUARANTINE] {uid} flagged banned (reason={meta.get("ban_reason")}) via {meta["ban_source"]} — pool/team selection will skip it')
+
+
+_EQUIP_FAIL_STAMP = {}  # auth uid -> monotonic time of last equip failure (storm guard)
+
+
+async def equip_homer_with_refresh(account_data, jwt, surl, rel, tag=''):
+    """equip_homer + one forced re-login on HTTP401 + per-uid failure cooldown.
+
+    REF pattern ('cached session may have been rejected; retry once with
+    fresh login'). The cooldown guarantees a dead JWT can never storm
+    clientbp again: first failure refreshes once, further attempts are
+    quiet for 600s.
+    """
+    from guest_generator import GarenaClient as _GC
+    acct = account_data or {}
+    oid = str(acct.get('account_id') or '')
+    uid = str(acct.get('auth_uid') or oid)
+    pwd = str(acct.get('auth_password') or '')
+    gc = _GC()
+    try:
+        ok = gc.equip_homer(jwt, surl, rel)
+    except Exception as e:
+        print_warning(f'[EQUIP] {oid or uid} equip error: {e}')
+        return False
+    if ok:
+        _EQUIP_FAIL_STAMP.pop(uid, None)
+        return True
+    st = int(getattr(gc, 'last_status', 0) or 0)
+    last = _EQUIP_FAIL_STAMP.get(uid)
+    cooled = last is None or (time.monotonic() - last) > 600
+    if st == 401 and pwd and cooled:
+        _EQUIP_FAIL_STAMP[uid] = time.monotonic()
+        print_info(f'[EQUIP] {oid or uid} token rejected (401) — forcing one fresh login, retrying once')
+        try:
+            cache_invalidate(uid)
+            fresh = await process_account_uid_pass(uid, pwd, force_fresh=True)
+            if isinstance(fresh, dict) and fresh.get('token'):
+                ok = gc.equip_homer(fresh['token'],
+                                    str(fresh.get('server_url') or surl),
+                                    str(fresh.get('release_version') or rel))
+                if ok:
+                    _EQUIP_FAIL_STAMP.pop(uid, None)
+                    print_info(f'[EQUIP] {oid or uid} equip OK after fresh login')
+                return ok
+        except Exception as e:
+            print_warning(f'[EQUIP] {oid or uid} refresh-retry error: {e}')
+        return False
+    if cooled:
+        _EQUIP_FAIL_STAMP[uid] = time.monotonic()
+        print_info(f'[EQUIP] {oid or uid} equip failed (status={st}) — cooling down 600s')
+    return False
+
+
 def cache_invalidate(uid):
     cache = _load_token_cache()
     if str(uid) in cache:
@@ -1129,6 +1223,7 @@ async def get_access_token(uid, password):
             r = await client.post(url, headers=hdrs, data=data)
             if r.status_code == 403:
                 print_error(f'[BANNED] Account {uid} HTTP 403')
+                mark_account_banned(uid, getattr(r, 'content', b'') or b'', 'oauth403')
                 return 'BANNED'
             if r.status_code == 200:
                 j = r.json()
@@ -1141,6 +1236,7 @@ async def get_access_token(uid, password):
                 em = str(j.get('error_message') or j.get('msg') or '').lower()
                 if ec in _BAN_CODES or any((w in em for w in _BAN_WORDS)):
                     print_error(f'[BANNED] Account {uid} banned/suspended (code={ec})')
+                    mark_account_banned(uid, json.dumps(j).encode(), 'oauth')
                     return 'BANNED'
             if r.status_code == 429:
                 await asyncio.sleep(2.0 * (attempt + 1) + random.uniform(0.5, 1.5))
@@ -1650,7 +1746,7 @@ def _check_majorlogin_ban(proto, raw_bytes: bytes=b'') -> bool:
             return True
     return False
 
-async def send_majorlogin(data, release_version, server_url):
+async def send_majorlogin(data, release_version, server_url, uid=None):
     try:
         url = f'{server_url}MajorLogin' if server_url.endswith('/') else f'{server_url}/MajorLogin'
         hdrs = headers.copy()
@@ -1663,6 +1759,8 @@ async def send_majorlogin(data, release_version, server_url):
             return None
         c = r.content
         if _check_majorlogin_ban(None, c):
+            if uid:
+                mark_account_banned(uid, c, 'majorlogin')
             return 'BANNED'
         if len(c) < 40:
             return None
@@ -1671,6 +1769,8 @@ async def send_majorlogin(data, release_version, server_url):
                 m = thunderFF_pb2.MajorLoginRes()
                 m.ParseFromString(c[off:])
                 if _check_majorlogin_ban(m, c):
+                    if uid:
+                        mark_account_banned(uid, c, 'majorlogin')
                     return 'BANNED'
                 if m.region and m.token:
                     return m
@@ -4158,7 +4258,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     _rel_m = current_account_data.get('release_version') or 'OB55'
                                     _oid_m = str(current_account_data.get('account_id') or '')
                                     if _jwt_m and _oid_m:
-                                        _ok_m = _GC().equip_homer(_jwt_m, _surl_m, _rel_m)
+                                        _ok_m = await equip_homer_with_refresh(current_account_data, _jwt_m, _surl_m, _rel_m)
                                         print_info(f'[EQUIP] {_oid_m} Homer equip {"OK" if _ok_m else "FAILED"} (member)')
                                         if _ok_m:
                                             _HOMER_EQUIPPED.add(_oid_m)
@@ -4199,7 +4299,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 _surl = current_account_data.get('server_url') or ''
                                 _rel = current_account_data.get('release_version') or 'OB55'
                                 if _jwt:
-                                    _ok = _GC().equip_homer(_jwt, _surl, _rel)
+                                    _ok = await equip_homer_with_refresh(current_account_data, _jwt, _surl, _rel)
                                     print_info(f'[EQUIP] {oid} Homer equip {"OK" if _ok else "FAILED"}')
                                     if _ok:
                                         _HOMER_EQUIPPED.add(str(oid))
@@ -4273,7 +4373,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             _rel_m = current_account_data.get('release_version') or 'OB55'
                             _oid_m = str(current_account_data.get('account_id') or '')
                             if _jwt_m and _oid_m:
-                                _ok_m = _GC().equip_homer(_jwt_m, _surl_m, _rel_m)
+                                _ok_m = await equip_homer_with_refresh(current_account_data, _jwt_m, _surl_m, _rel_m)
                                 print_info(f'[EQUIP] {_oid_m} Homer equip {"OK" if _ok_m else "FAILED"} (member)')
                                 if _ok_m:
                                     _HOMER_EQUIPPED.add(_oid_m)
@@ -5028,8 +5128,8 @@ async def refresh_account_profile(ad_or_uid):
     except Exception:
         pass
 
-async def process_account_uid_pass(uid, password, region_hint=None):
-    cached = cache_get(uid)
+async def process_account_uid_pass(uid, password, region_hint=None, force_fresh=False):
+    cached = None if force_fresh else cache_get(uid)
     if cached and cached.get('token') and cached.get('access_token'):
         if DEBUG_TEAM_PACKETS:
             print_success(f'[CACHE] {uid} loaded')
@@ -5061,7 +5161,7 @@ async def process_account_uid_pass(uid, password, region_hint=None):
             lpd = await build_majorlogin_payload(oid, at, pf, cv, dev, region=region_hint)
         if not lpd:
             return None
-        mresp = await send_majorlogin(lpd, rel, su)
+        mresp = await send_majorlogin(lpd, rel, su, uid=uid)
         if mresp == 'BANNED':
             return 'BANNED'
         if mresp is None:
@@ -5126,7 +5226,7 @@ async def process_account_token(access_token):
         lpd, lpd_gl = await get_payload(access_token, oid, str(pf), cv, region='ID', uid_hint=oid)
         if not lpd:
             return None
-        mresp = await send_majorlogin(lpd, rel, su)
+        mresp = await send_majorlogin(lpd, rel, su, uid=uid)
         if mresp == 'BANNED':
             return 'BANNED'
         if mresp is None:

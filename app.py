@@ -2404,6 +2404,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
                     _free = [a for a in _pool
                              if isinstance(a, dict)
                              and str(a.get("status", "")).upper() == "ACTIVE"
+                             and not a.get("banned")
                              and str(a.get("region", "")).upper() == str(region).upper()
                              and str(a.get("uid") or "") not in _taken
                              and (a.get("jwt_token") or a.get("token"))]
@@ -3251,6 +3252,59 @@ async def api_team_delete(request):
     return aiohttp.web.json_response({"ok": True, "deleted": len(paths)})
 
 
+def _swap_banned_accounts(accounts: list, pool: list, reg: str, taken: set) -> tuple:
+    """Replace Garena-flagged (banned) team entries with clean pool picks.
+
+    Pure function (unit-testable): returns (new_accounts, replaced, dead) where
+    replaced = [(old_uid, new_uid)] and dead = [uids] with no clean replacement
+    (caller must not respawn those). Never modifies the pool or ban state.
+    """
+    pool_by_uid = {str(a.get('uid')): a for a in pool if isinstance(a, dict)}
+    out, replaced, dead = [], [], []
+    local_taken = set(taken or ())
+    reg = str(reg or '').upper()
+    for a in accounts:
+        u = str((a or {}).get('uid') or '')
+        rec = pool_by_uid.get(u)
+        if not (rec and rec.get('banned')):
+            out.append(a)
+            continue
+        pick = None
+        for cand in pool:
+            if not isinstance(cand, dict):
+                continue
+            cu = str(cand.get('uid') or '')
+            if not cu or cu == u or cu in local_taken:
+                continue
+            if str(cand.get('region') or '').upper() != reg:
+                continue
+            if str(cand.get('status') or '').upper() not in ('', 'ACTIVE'):
+                continue
+            if cand.get('banned'):
+                continue
+            if not (cand.get('jwt_token') or cand.get('token')) or not cand.get('password'):
+                continue
+            pick = cand
+            break
+        if not pick:
+            dead.append(u)
+            out.append(a)
+            continue
+        na = dict(a)
+        na['uid'] = str(pick.get('uid'))
+        na['password'] = str(pick.get('password') or '')
+        na['account_id'] = str(pick.get('account_id') or '')
+        na['nickname'] = str(pick.get('name') or pick.get('nickname') or '')
+        na['jwt_token'] = str(pick.get('jwt_token') or pick.get('token') or '')
+        na['token'] = na['jwt_token']
+        if pick.get('server_url'):
+            na['server_url'] = pick.get('server_url')
+        out.append(na)
+        local_taken.add(str(pick.get('uid')))
+        replaced.append((u, str(pick.get('uid'))))
+    return out, replaced, dead
+
+
 def _restart_team_accounts(t: dict) -> int:
     """Cancel existing workers/matches for a team dict and respawn fresh loops."""
     reg = str(t.get("region") or "BD").upper()
@@ -3258,9 +3312,60 @@ def _restart_team_accounts(t: dict) -> int:
     gid = str(t.get("group_id") or clan or "default")
     t_mode = _clean_mode(t.get("mode"))
     t_env = _clean_env(t.get("env"))
+    # Quarantine pass: respawn never starts for Garena-flagged banned uids —
+    # they get swapped for clean pool picks first (respawning a banned uid
+    # only re-bans and poisons the squad with drop-loops).
+    pool_map = {}
+    try:
+        pool = []
+        if os.path.exists(ACCOUNTS_FILE):
+            with open(ACCOUNTS_FILE, "r", encoding="utf-8") as _pf:
+                pool = json.load(_pf)
+        pool_map = {str(a.get("uid") or ""): a for a in pool if isinstance(a, dict)}
+        _taken = set(str(k) for k in bot_state.account_workers)
+        if os.path.exists(TEAMS_DIR):
+            for gf in os.listdir(TEAMS_DIR):
+                if not (gf.startswith("group_") and gf.endswith(".json")):
+                    continue
+                try:
+                    with open(os.path.join(TEAMS_DIR, gf), "r", encoding="utf-8") as _tf:
+                        _gd = json.load(_tf)
+                    if str(_gd.get("group_id") or _gd.get("clan_id") or "") == gid:
+                        continue  # own file handled below
+                    for _r in (_gd.get("accounts") or []):
+                        _taken.add(str(_r.get("uid") or ""))
+                except Exception:
+                    pass
+        new_accounts, replaced, dead = _swap_banned_accounts(
+            t.get("accounts") or [], pool, reg, _taken)
+        for old_u, new_u in replaced:
+            bot_state.log(f"[QUARANTINE] squad {gid}: banned {old_u} replaced with clean {new_u}", "info")
+        for d_u in dead:
+            bot_state.log(f"[QUARANTINE] squad {gid}: no clean replacement for banned {d_u} — slot skipped", "error")
+        if replaced or dead:
+            t["accounts"] = new_accounts
+            try:
+                for gf in os.listdir(TEAMS_DIR):
+                    if not (gf.startswith("group_") and gf.endswith(".json")):
+                        continue
+                    p = os.path.join(TEAMS_DIR, gf)
+                    with open(p, "r", encoding="utf-8") as _tf:
+                        _gd = json.load(_tf)
+                    if str(_gd.get("group_id") or _gd.get("clan_id") or "") == gid:
+                        _gd["accounts"] = new_accounts
+                        with open(p, "w", encoding="utf-8") as _tf:
+                            json.dump(_gd, _tf, ensure_ascii=False, indent=2)
+                        break
+            except Exception as _pe:
+                bot_state.log(f"[QUARANTINE] team file persist failed: {_pe}", "error")
+    except Exception as _qe:
+        bot_state.log(f"[QUARANTINE] replacement pass error: {_qe}", "error")
     affected = 0
     for a in t.get("accounts", []):
         u = str(a.get("uid") or "")
+        if u and pool_map.get(u, {}).get("banned"):
+            bot_state.log(f"[QUARANTINE] skipping respawn of banned {u}", "error")
+            continue
         aid = str(a.get("account_id") or "")
         pwd = str(a.get("password") or "")
         resolved = bot_state._resolve_uid(u or aid)
