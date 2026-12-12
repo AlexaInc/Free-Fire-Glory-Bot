@@ -70,7 +70,9 @@ class Config:
 
     BRAND = "STR"
     PASSWORD_PREFIX = "STR"
-    NICK_PREFIX = "STR"
+    # Game-account name prefix (visible nickname). Product default HZU;
+    # override with HAZU_NICK_PREFIX (e.g. arenaai for test runs).
+    NICK_PREFIX = os.environ.get("HAZU_NICK_PREFIX") or "HZU"
 
 
 # Regional IP pools for authentic MajorLogin registration
@@ -336,8 +338,8 @@ def _save_device_entry(uid_key: str, device_id: str, client_ip: str,
             pass
 
 
-def generate_random_name(prefix: str = "STR") -> str:
-    clean_pfx = (prefix or "STR").strip().rstrip("_")
+def generate_random_name(prefix: str = "HZU") -> str:
+    clean_pfx = (prefix or "HZU").strip().rstrip("_")
     chars = string.ascii_uppercase + string.digits
     suffix = "".join(random.choices(chars, k=5))
     return f"{clean_pfx}_{suffix}"
@@ -663,12 +665,12 @@ class GarenaClient:
             time.sleep(0.3 * (att + 1))
         return None
 
-    def major_register(self, release_v: str, access_token: str, open_id: str, name: str, game_version: str, login_url: str, lang: str = "en", prefix: str = "STR") -> Optional[str]:
+    def major_register(self, release_v: str, access_token: str, open_id: str, name: str, game_version: str, login_url: str, lang: str = "en", prefix: str = "HZU") -> Optional[str]:
         base = login_url.rstrip("/")
         url = f"{base}/MajorRegister"
         host_hdr = base.replace("https://", "").replace("http://", "").split("/")[0] or "loginbp.ppmainecoonghj.com"
         field14 = bytes(ord(c) ^ KEYSTREAM[i % 32] for i, c in enumerate(open_id))
-        tag = (prefix or "STR").strip().rstrip("_")
+        tag = (prefix or "HZU").strip().rstrip("_")
         candidates = [name, f"{tag}{''.join(random.choices(string.ascii_uppercase + string.digits, k=5))}", f"FF_{''.join(random.choices(string.ascii_uppercase + string.digits, k=5))}"]
         for cand in candidates:
             fields = {
@@ -950,7 +952,7 @@ class AccountGenerator:
     def create_one(
         cls,
         region: str = "BD",
-        prefix: str = "STR",
+        prefix: str = "HZU",
         session: Optional[requests.Session] = None,
         custom_password: Optional[str] = None,
         output_filename: Optional[str] = None,
@@ -1289,7 +1291,7 @@ class AccountGenerator:
         cls,
         count: int = 4,
         region: str = "BD",
-        prefix: str = "STR",
+        prefix: str = "HZU",
         active_mode: bool = True,
         player_env: str = DEFAULT_ENV,
         callback=None,
@@ -1349,7 +1351,7 @@ if __name__ == "__main__":
     print("=" * 60)
     def _print_cb(msg):
         print(f"[*] {msg}")
-    res = AccountGenerator.generate_batch(count=4, region="BD", prefix="STR", callback=_print_cb)
+    res = AccountGenerator.generate_batch(count=4, region="BD", prefix="HZU", callback=_print_cb)
     print(f"\nCompleted! Generated {len(res)} accounts.")
     for r in res:
         print(f"UID: {r['uid']} | Password: {r['password']} | Name: {r['name']}")
