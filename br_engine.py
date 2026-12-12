@@ -235,7 +235,10 @@ TEAM_BOTS = 4
 # (live symptom: 2001 seq 0 while only cmd1/2/3 pings arrive).
 GS_JOIN_READY = 20            # Proto_GS_JOIN_READY         (t6305 value CONFIRMED)
 GS_START_GAME_READY = 18      # Proto_GS_START_GAME_READY   (t6305 value CONFIRMED)
-GS_HANDSHAKE_ENABLED = os.environ.get('HAZU_GS_HANDSHAKE', '1') != '0'
+# Default OFF: the first live test (17:27 match) sent these empty-payload
+# envelopes with no observable server effect (no JOIN_MATCH elicited, 2001
+# keepalives vanished) — kept only as an env-gated A/B experiment.
+GS_HANDSHAKE_ENABLED = os.environ.get('HAZU_GS_HANDSHAKE', '0') == '1'
 _FUNC_WRITERS: Dict[str, Any] = {}   # bot_uid -> functional gateway StreamWriter
 
 
@@ -3569,19 +3572,48 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
         # Empty body is the ZX-audit guess (phone-unproven) — same as REF.
         loading_end_points: set = set()
 
+        def _send_loading_end_pair():
+            """cmd899 pair per the public reference implementation
+            (autoshow app.py _emit_startup_burst, PCAP-verified OB55 flow):
+            TWO frames on the FULL ru layout (field codes include oid+len),
+            msg_key 0x60, so=2, flags=1, oid=2 and oid=8, empty body.
+            The previous single frame (msg_key 104, nr layout, so=0, oid=None)
+            was the REF/ZX phone-unproven guess."""
+            _ru, _nr = _sync_layouts_from_mask(match_code)
+            _ru_s = ''.join(str(c) for c in _ru)
+            for _oid in (2, 8):
+                pkt = _sync_build_packet(0x60, _ru_s, 2, 899, _oid, 1, b'',
+                                         udp_key_bytes)
+                transport.sendto(pkt, (rip, port))
+
         def _send_loading_end(point):
             if point in loading_end_points:
                 return
             try:
                 if transport is None:
                     return
-                pkt = _sync_build_packet(104, nr_mask_s, 0, 899, None, 1, b'',
-                                         udp_key_bytes)
-                transport.sendto(pkt, (rip, port))
+                _send_loading_end_pair()
                 loading_end_points.add(point)
-                print_info(f'[LOADING_END] #{match_index} cmd899 sent ({point})')
+                print_info(f'[LOADING_END] #{match_index} cmd899 x2 '
+                           f'(key0x60, ru, so=2, oid2+8) sent ({point})')
             except Exception:
                 pass
+
+        async def _loading_end_retry_loop():
+            """Resend the cmd899 pair every 8s until the server's own-state
+            (S2C2001 slot+pos) arrives — mirrors the reference retry."""
+            while (not ping_stop.is_set()) and (not local_closed) and \
+                    (move_state.server_pos is None):
+                await asyncio.sleep(8.0)
+                if ping_stop.is_set() or local_closed or \
+                        (move_state.server_pos is not None):
+                    break
+                try:
+                    _send_loading_end_pair()
+                    print_info(f'[LOADING_END] #{match_index} cmd899 x2 retry '
+                               f'(still no own-state)')
+                except Exception:
+                    pass
 
 
         async def _c2s_clock_tick_loop():
@@ -3885,9 +3917,11 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                     transport.sendto(ack, (rip, port))
                     await asyncio.sleep(bypass_jitter(0.2, 0.05))
                     transport.sendto(sharma_bytes, (rip, port))
+                    await asyncio.sleep(bypass_jitter(0.25, 0.05))
                     ack_state = 'thunder_sharma_sent'
                     print_success(f'[MATCH #{match_index}] Startup delivered')
                     _send_loading_end('startup')
+                    _to_cancel.append(asyncio.create_task(_loading_end_retry_loop()))
                     # GS handshake step 2/2: loading complete -> ready to start
                     # the round (Proto_GS_START_GAME_READY=18).
                     if GS_HANDSHAKE_ENABLED and bot_uid:

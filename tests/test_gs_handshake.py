@@ -21,6 +21,8 @@ class _FakeWriter:
 def test_gs_envelope_frame_bytes():
     w = _FakeWriter()
     br._FUNC_WRITERS['gs-test-uid'] = w
+    old = br.GS_HANDSHAKE_ENABLED
+    br.GS_HANDSHAKE_ENABLED = True   # default is OFF; this tests the A/B path
     try:
         key = b'\x11' * 16
         iv = b'\x22' * 16
@@ -34,13 +36,15 @@ def test_gs_envelope_frame_bytes():
         # pre-encryption payload is exactly protobuf field1=20 (tag 0x16, value 20)
         assert br.create_proto({1: br.GS_JOIN_READY}) == b'\x08\x14'
     finally:
+        br.GS_HANDSHAKE_ENABLED = old
         br._FUNC_WRITERS.pop('gs-test-uid', None)
 
 
 def test_gs_ids_confirmed_from_metadata():
     assert br.GS_JOIN_READY == 20
     assert br.GS_START_GAME_READY == 18
-    assert br.GS_HANDSHAKE_ENABLED is True
+    # default OFF: first live test showed no server effect (env-gated A/B only)
+    assert br.GS_HANDSHAKE_ENABLED is False
 
 
 def test_gs_disabled_flag_sends_nothing():
