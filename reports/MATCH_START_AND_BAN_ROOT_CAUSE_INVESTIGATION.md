@@ -196,3 +196,98 @@ banned_at=2026-12-12T16:10:44 ban_source=majorlogin ban_reason=protection bypass
 ```
 
 _Generated as part of the full investigation; update §7/§12 with the na-899pair live result._
+
+## 15. Invite-delivery failure: packet-level divergence (CONFIRMED,2026-12-12 evening)
+
+Frame capture (`HAZU_FRAME_LOG=1`) from the working runs and the failed run,
+parsed with the project's own protobuf decoders. The divergence is at the
+**`create_team` reply**; everything downstream follows from it.
+
+| Frame | WORKING (13:45–17:26, three logs, all formations) | FAILED (18:38+, na-899pair2) |
+|---|---|---|
+| create_team reply | `{1: owner_uid, 2:5, 4:1}` + **582 B frame = full room object** (owner, region "NA", member entries with nicknames) | `{1: owner_uid, 2:5, 4:41}` (mostly) / `4:40` + **23 B** `{5:{3: <unix>}}` — no room, no members, no team code |
+| invite ack at leader | `{1: leader, 2:5, 4:2}` len15, one per invite | `{1: leader, 2:5, 3:2}` len15, paired at invite cadence |
+| invite push to member | `{1: member, 2:5, 4:3}` **476 B room object** → TEAM-IN + accept, <1 s | **never** (members receive zero `05` frames) |
+| cmd40/41 frames | **0 across all three working logs** | every formation |
+
+Timeline of the divergence (same process, same code, no commit in between):
+
+- 17:45:07 — last successful formation (cmd1/582 B, both accepts <1 s).
+- 17:45:50–18:10:51 — match #2 runs with no own-state, squad restarts ×6, no invites sent.
+- 18:10:51 — `Match Closed` ×3 (server-side close, no settlement).
+- 18:10:53 — next formation: **first failure**; from here every create → cmd41 and every invite → `{3:2}`; the invite storm (18:10:54→) is a consequence, not the cause.
+
+Counter-evidence (kept honest): in `na-parity` the formation **2 s after its own
+match-#2 `Match Closed` (17:01:33) succeeded (cmd1)** — so "match closed
+abnormally" alone is **not sufficient**; the residual factor between17:45:07 and
+18:10:54 is **UNKNOWN** (candidates: gs-handshake run's GS20/18 frames during
+matches, the 3-vs-4 squad difference, or server-side room state; cmd41's
+`{5:{3: unix}}` reads like a room lease — two fixed values1797270948/1797270953
+(≈+46.8 h) differing by5 s, set once, unchanged across36 min of replies).
+
+Correlations that confirm the reading: the `{3:2}` stream stopped within seconds
+of pausing the squad (19:32:40), matching its per-invite cadence; zero
+`Sent invites` after pause.
+
+Next discriminating test (queued): single `create_team` from a **non-leader**
+account — cmd1 ⇒ leader-specific stale room; cmd41 ⇒ account-group-wide state.
+
+##16. NLE failure: endpoint availability probe (19:35–19:36, this egress)
+
+Requested checks — DNS, TLS, connectivity, request errors:
+
+| Check | Result |
+|---|---|
+| DNS | all resolve: `nanetwork.ggblueshark.com`→128.14.204.138, `sgnetwork`→202.81.99.205, `bdnetwork`→148.222.66.91, `clientbp`→148.222.66.36/.29, `loginbp`→148.222.66.9/.2 |
+| TLS | valid certs (`ssl_verify=0`) for all except **`bdnetwork.ggblueshark.com` → curl rc60, hostname mismatch** (real endpoint defect for the BD pattern host) |
+| TCP connect | fast (0.003–0.07 s) — edge/LB reachable |
+| HTTP GET/POST/HEAD | **every Garena HTTP host returns identical HAProxy `503 Service Unavailable`** ("No server is available to handle this request.", body md5 `ff4ed829ffd04e9c6095842b07d11f09`), incl. `loginbp/Ping`, `loginbp/MajorLogin`, `clientbp/`, `nanetwork/NetworkLogEvent`, both `NetworkLogEvent` and `LogEvent` paths |
+| Controls | `example.com`=200, `api.github.com`=200 in0.05 s — egress is **not** blanket-broken |
+| Plain HTTP (:80) | connection failure (`http=000`) |
+| Game TCP gateways | alive (bot sessions `202.81.106.94:39699` still exchanging frames) |
+
+**Finding (CONFIRMED at LB level):** NLE fails because the whole Garena *HTTP API
+tier* (LoginBP / ClusterBP / NetworkLog) returns a load-balancer-level503 to
+this egress IP — request format is irrelevant; DNS/TLS/TCP are fine. Earlier
+today `clientbp/NetworkLogEvent` returned **404** (backend up, path absent), now
+**503** — the HTTP tier's answer to this IP changed during the session.
+**UNKNOWN:** per-IP/geo policy vs upstream outage — distinguished only by the
+pending home-IP curl (same URLs from your home network: 200/404 ⇒ this egress
+IP is de-prioritized;503 ⇒ upstream). Note `bdnetwork` needs a cert fix
+regardless. Ban-RCA relevance: fresh MajorLogin also passes through this tier
+(16:10 ban proves it was reachable earlier); the `d2ff814` safeguard withholds
+MajorLogin whenever NLE fails, which now includes this blanket503.
+
+##17. External repo evaluation: Itz-Jahid-X/JXE-GLORY-V3.2 (fetched19:25)
+
+Checked against this project's three priorities (facts only — **no license
+file**, so all-rights-reserved; no code adopted):
+
+- **Lineage:** same JXE code family (`create_team`/`invite_player_in_team`/
+  `accept_team_invite`/`_parse_team_roster`/`_handle_team_invite` byte-identical
+  to ours; README says "V2"). `TEAM_SIZE=4` default, optional `USER_GAME_UID`
+  fourth invite.
+- **Invite wall:** it sends the **same create/invite packets** and has **no
+  handling of cmd40/41** create replies (grep `==40/==41` → none); it waits0.8 s
+  for `team_code` then invites anyway → it would hit the **same** delivery wall.
+  Differences are robustness-only: `team_creating` flag + reject stale roster
+  packets during creation, batched invite writes, `TEAM_INVITE_CYCLE_WAIT=0.12`
+  (more aggressive than our0.2+backoff — would spam harder).
+- **Match start:** no cmd899 at all (`message_ids.py` defines
+  `899: RUDP_C2S_LOADING_END` but `br_engine.py` never uses it); startup =
+  frame94/cmd447 + frame90/cmd448 with its own payload; has the cmd2000 clock
+  and own-state waiting like ours. No GS handshake. So it does **not** contain a
+  round-start fix beyond what `c2a7506` already implements from the
+  PCAP-verified reference.
+- **Login/ban:** no pre-login NLE/SendBeforeLoginEventLog at all — straight
+  `MajorLogin` (consistent with the pattern our ban RCA flags as risky), plus an
+  optional `/Ping` keepalive (payload = `u64 acc_id + u64 now_ms`, Bearer,
+  `ENABLE_HTTP_PING=True`); ban detector looks for the same
+  `'protection bypass'` string we saw on613. No evidence in-repo that its fresh
+  logins avoid bans.
+- **Verdict:** not a source of a fix for the invite wall or round-start; useful
+  ideas only (stale-roster gating, `/Ping` payload facts). A live run was
+  **deliberately not started**: it would send identical invites during the
+  suspected cooldown (spam), race the same accounts' sessions with the running
+  process, and its repo has no license. Squad was paused instead at19:32:40
+  (`/api/team/action pause`,4 affected) — invite traffic0 since, sessions alive.
