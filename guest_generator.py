@@ -80,7 +80,10 @@ REGIONAL_IPS = {
     "BD": ["103.145.210.140", "103.191.178.178", "103.191.179.228", "103.205.180.12", "103.108.144.50"],
     "IND": ["103.212.144.10", "49.36.128.45", "106.51.72.18", "117.211.89.20"],
     "ME": ["178.130.120.15", "82.167.12.33", "212.100.220.14"],
-    "SG": ["103.252.112.5", "118.189.15.22", "165.225.112.44", "128.106.221.10", "103.6.196.18"],
+    # Geo-verified SG exits (ip-api 2026-12-12): M1, Singtel, Alibaba SG,
+    # DigitalOcean SG, Tencent SG. Old list mixed in AU/MY/VPN entries and
+    # every SG create attempt fell back to the connection-IP region (NA).
+    "SG": ["118.189.15.22", "128.106.221.10", "8.219.97.248", "128.199.202.122", "43.156.236.238"],
     "ID": ["103.10.66.12", "180.252.88.19", "114.124.200.55"],
     "PK": ["110.37.224.15", "182.185.120.25"],
 }
@@ -771,7 +774,6 @@ class GarenaClient:
 
     def choose_region(self, region: str, jwt_token: str, login_url: str, release_version: str) -> bool:
         region_code = region.upper()
-        url = f"{login_url.rstrip('/')}/ChooseRegion"
         proto = create_proto({1: region_code})
         cipher = AES.new(Config.AES_KEY, AES.MODE_CBC, Config.AES_IV)
         payload = cipher.encrypt(pad(proto, AES.block_size))
@@ -786,11 +788,28 @@ class GarenaClient:
             "X-GA-SV": str(int(time.time())),
             "X-Unity-Version": Config.UNITY_VERSION,
         }
-        try:
-            r = self.session.post(url, data=payload, headers=hdrs, verify=False, timeout=6)
-            return r.status_code == 200
-        except Exception:
-            return False
+        # HAMII's catalog puts ChooseRegion on the CLIENT cluster host
+        # (client.* family), not the login host — the loginbp-only call
+        # never got a200 and the region correction silently failed
+        # ("still locked into NA"). Try the clientbp sibling first, then
+        # the original login_url.
+        base = login_url.rstrip("/")
+        hosts = []
+        if "loginbp." in base:
+            hosts.append(base.replace("loginbp.", "clientbp.", 1))
+        hosts.append(base)
+        statuses = []
+        for u in hosts:
+            try:
+                r = self.session.post(f"{u}/ChooseRegion", data=payload, headers=hdrs, verify=False, timeout=6)
+                statuses.append(f"{u.split('//')[-1][:24]}={r.status_code}")
+                if r.status_code == 200:
+                    self._last_choose_status = ";".join(statuses)
+                    return True
+            except Exception as e:
+                statuses.append(f"{u.split('//')[-1][:24]}={type(e).__name__}")
+        self._last_choose_status = ";".join(statuses)
+        return False
 
     def choose_newbie_choice(self, access_token: str, jwt_token: str, login_url: str, release_version: str) -> bool:
         auth_token = jwt_token or access_token
@@ -1127,10 +1146,13 @@ class AccountGenerator:
                     _seen = str(_claims.get("lock_region") or _claims.get("note_region") or "?").upper()
                     if callback:
                         callback(f"[WARN] login locked into {_seen} (wanted {region.upper()}) -> correcting")
+                    _cr_ok = False
                     try:
-                        api.choose_region(region, jwt_token, login_url, release_v)
+                        _cr_ok = api.choose_region(region, jwt_token, login_url, release_v)
                     except Exception:
-                        pass
+                        _cr_ok = False
+                    if callback and not _cr_ok:
+                        callback(f"[WARN] ChooseRegion({region.upper()}) no200: {getattr(api, '_last_choose_status', '?')}")
                     for _lr_att in range(2):
                         mp_r, lp_r = build_login_and_data_payloads(
                             access_token, open_id, platform, game_version, lang, region, client_ip, device_id=device_id, device_profile=dev_prof
