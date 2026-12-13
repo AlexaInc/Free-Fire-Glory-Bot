@@ -87,3 +87,40 @@ state: cmd899 dual-frame fix live-untested (§8/§12); invite wall open (§15/§
 > No new bans; no risky logins; cached sessions only; squad paused. In-match control
 > not started until ban work reaches verified resolution, per instruction. Next report
 > tomorrow.
+
+### Day 1 addendum — home-network probe RESULT (received 2026-12-11)
+
+| Endpoint | Datacenter egress (§16/§20) | **Home network (user probe)** |
+|---|---|---|
+| `nanetwork.ggblueshark.com/NetworkLogEvent` | 503 | **503** |
+| `nanetwork.ggblueshark.com/LogEvent` | 503 | **503** |
+| `loginbp.ppmainecoonghj.com/Ping` | 503 | **503** |
+| control `example.com` | 200 | **200** (network healthy) |
+
+**Discriminator outcome → UPSTREAM/REGIONAL TIER OUTAGE branch.** The blanket503 is
+NOT specific to the datacenter IP: a clean home network in the same region gets the
+identical answer, while general internet works. Per-IP reputation of this egress as
+the *sole* explanation is therefore refuted for the current state; the guard
+(withhold fresh MajorLogin while NLE fails) remains the correct handling for both
+networks.
+
+**Honest residuals (not claimed away):**
+- The ban-time (10:53 / 16:10) state was *different*: MajorLogin then returned verdicts
+  from this egress while NLE was already failing (404→503) — i.e., the two channels
+  were in different states at ban time. We cannot retroactively test whether home NLE
+  returned200 back then; the6/6 NLE-ban correlation stays **inferred-high, not proven**.
+- With the tier503 everywhere, **no network can currently validate an NLE success** —
+  fresh logins remain withheld on all paths until the tier recovers. This is the
+  intended safe state, not a workaround.
+
+**Next (P1):** background monitor probes NLE/login/version endpoints every30 min
+(`reports/nle_monitor.log`); on first NLE200/404 recovery → re-run the probe pair,
+then (only with explicit approval) plan the single sanctioned validation login.
+No fresh-account experiments; no login attempts while the tier is503.
+
+**Updated supervisor draft line (replace the blocker sentence in the draft above):**
+> (c) Home-network probe done: Garena's login/NLE HTTP tier returns503 to BOTH the
+> datacenter and a clean home network (controls200) → upstream/regional outage
+> branch; guard holds everywhere; monitor running for recovery. The6/6 NLE-ban
+> correlation remains high-confidence inference; no ban fix is claimed until the
+> tier recovers and a validated NLE success is observed.

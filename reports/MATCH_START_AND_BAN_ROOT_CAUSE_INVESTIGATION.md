@@ -409,3 +409,12 @@ the gate semantics), full suite **22 files FAILF=0**.
 success actually changes ban outcomes cannot be verified from this egress and will
 not be asserted without the home-network result (and, if later approved, one
 sanctioned validation login — never fresh-account experiments).
+
+**§20 addendum — home-probe discriminator (2026-12-11, user-run):** home network
+(control `example.com` **200**) gets **503** on `nanetwork/NetworkLogEvent`,
+`nanetwork/LogEvent`, and `loginbp/Ping` — identical to this egress. The §16
+open question (per-IP vs upstream) is **resolved: upstream/regional tier outage**;
+per-IP datacenter reputation is not the current cause of the503s. Ban-time state
+differed (MajorLogin verdicts came through while NLE failed) — the NLE-ban link
+stays INFERRED-high; **no ban fix claimed**. Evidence files: `uploads/summary.txt`,
+`results.json`, `control.txt` (archived by user). Monitor: `reports/nle_monitor.log`.
