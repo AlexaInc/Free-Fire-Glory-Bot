@@ -734,3 +734,96 @@ prohibited mechanisms. No further SG attempts will be made.** SG-dependent
 goals (SG squad in guild 3108221611, SG cohort) are reported as blocked by
 this limitation; NA/BD paths continue (BD only for the16 exempt legacy
 records; new work uses NA).
+
+---
+
+## 25. The squad-formation wall root (2026-12-13 evening, validation runs val1–val7)
+
+### 25.1 Observed behaviour
+
+Every CS squad formation after 16:52:50 fails identically (val2–val7, both
+the original squad [8723, 9245, 9976, 0135] and a never-matched fresh squad
+[8442, 8893, 9082, 9509]):
+
+| side | frame | decode |
+|---|---|---|
+| leader create reply | len585, f4=1 | full room object (working shape): f5.1=owner uid, f11=7-digit room code, f14=gid |
+| cmd32 (after op31) | len26, f4=32 | f5.1 = joinable team code (equal to f11) |
+| member join-by-code reply | len34 | `{4:102,5:{1:71,"Abnormal Data"}}` |
+| member accept reply (legacy) | len15 | `{1,2,3:50}` or `{1,2,3:79}` |
+| invite pushes to members | — | **0** (invites silently dropped; not even `{3:2}`) |
+
+### 25.2 ErrCode values decoded from global-metadata
+
+Enum `ErrCode` (118 fields) values verified against the packed
+`fieldDefaultValues` zigzag stream (0–63 direct; 64+ as `80 XX` pairs,
+value = XX/2) and cross-checked by declaration order:
+
+- **50 = ErrCode_GROUPSECRETCODENOTMATCH**
+- **71 = ErrCode_HACKERCANNOTJOINGROUP** ← every join-by-code rejection
+- **79 = ErrCode_OTHERPLAYERNOGROUP** ← every accept rejection
+- outer `f4=102` is the reply cmd, not an error (ErrCode102 =
+  INVALIDGROUPQRCODE, unrelated)
+
+### 25.3 Reference-protocol gap found and fixed (commit `b45320c`)
+
+Compared our builders against `FFGuildGloryBot-ref` (read-only):
+
+1. **op31 was never sent.** Ref sends `{1:31,2:{1:gid}}` exactly once after
+   the create reply (`send_op31`, skilluse1878/br_engine4358). Implemented
+   — fires on every run since val4.
+2. **Team code source.** Ref takes the joinable code from the **cmd32**
+   frame (f5.1), not from cmd1 f11. Implemented (direct content pass so the
+   len26 frame cannot be skipped), with a `team_code_ready` gate.
+3. **Slave join is invite-free and accept-free.** Ref: wait cmd32 →
+   `br_join_team_pkt` ×3 at 0.8 s spacing, never an accept op. Our member
+   loop now does exactly this; the legacy blind accept (static profile,
+   no pending invite) was removed — it produced the len34 err71 replies.
+4. **Packet parity proven:** our `join_team_by_code(...)` output is
+   byte-identical to ref `br_join_team_pkt(...)` under the same key/IV
+   (constants `_C_14_*`, IDC table, frame header `05 <rbyte> <len4>` all
+   match).
+
+After the fix, members still receive len34 err71 on every attempt (val6,
+val7) — **the rejection is not a packet-shape issue.**
+
+### 25.4 Fresh-account experiment (decisive)
+
+The never-matched squad [8442, 8893, 9082, 9509] (no match, no skills, no
+controls ever sent) forms the same way: create ✓ → op31 ✓ → cmd32 ✓ →
+join×3 → **same len34 ErrCode71** (val7, 23:08). Therefore the wall is
+**account-state, not match-induced and not protocol**.
+
+All 8 NA accounts (and all 16 BD) were verified `is_banned:1` by the
+official checker at 20:26–20:50 (§23), flagged field13 "Protection Bypass"
+at 16:36:02–06. Timeline fits a **delayed ban-state sync to the game
+server's group subsystem**: invites still worked 16:42–16:52 (pre-sync
+window), died after 16:52:50, and are dead for every account now.
+
+Garena policy for this ban class: NA support article "Account Suspension
+(Perma Ban)" — *first offense for hacking violations → permanent*;
+`period:1` exact semantics unverified, but policy text says hacking-class
+first offense is permanent and appeals for third-party-guilty accounts are
+not entertained.
+
+### 25.5 Consequences (what is blocked, and by what)
+
+| step | state |
+|---|---|
+| CS squad form + CS validation | **blocked** by ErrCode71 (ban-state) |
+| BR squad regression (restore hz1) | **blocked** by same wall (squad form required); `561d7d1` itself already live-proven ×2 pre-wall |
+| guild + 1 CS + 1 BR squad matches | **blocked** (group ops) |
+| protocol work (op31/cmd32/ref-join) | **done**, committed `b45320c` (local) |
+| test suite | 27/27 files green (incl. updated invite-backoff check) |
+
+### 25.6 Unknowns (honest)
+
+- exact server-side moment each account's group-op ban-state activated
+  (observed window: 16:36 ban → dead by 16:52:50);
+- whether `period:1` means permanent (policy says permanent for this class);
+- why the official checker now answers 403/`Invalid request` to our probe
+  (worked 20:26; header value unchanged) — ban status re-verification
+  therefore not repeated tonight;
+- D8 (anti-cheat detection cause) remains unverifiable (§23).
+
+No bypass, spoofing, or new registrations were attempted.
