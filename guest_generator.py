@@ -1064,6 +1064,30 @@ class AccountGenerator:
                     continue
                 nick = mreg_nick
 
+                # SAFEGUARD (ban RCA, report §9): a fresh MajorLogin must
+                # not fire while the pre-login EventLogger upload (NLE)
+                # fails — the exact pattern of all observed "protection
+                # bypass" bans. Same gate as br_engine
+                # process_account_uid_pass; break-glass HAZU_FORCE_LOGIN=1.
+                if os.environ.get("HAZU_FORCE_LOGIN") != "1":
+                    nle_ok = False
+                    try:
+                        import br_engine as _be
+                        nle_ok = bool(_be.network_log_event_sync(
+                            str(open_id), login_url, access_token,
+                            region=region, force=True, timeout=15.0))
+                    except Exception as _e:
+                        nle_ok = False
+                        api.last_error = f"NLE pre-login upload error: {_e}"
+                    if not nle_ok:
+                        api.last_error = (
+                            "pre-login telemetry (NLE) failed - MajorLogin "
+                            "withheld to avoid a protection-bypass ban "
+                            "(set HAZU_FORCE_LOGIN=1 to override)")
+                        if callback:
+                            callback(f"[LOGIN-GUARD] {api.last_error}")
+                        return None
+
                 # 4. MajorLogin
                 res_json = None
                 for _login_att in range(3):

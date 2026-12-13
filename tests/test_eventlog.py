@@ -126,7 +126,7 @@ src = open(os.path.join(os.path.dirname(os.path.dirname(
 check('prelogin_hook_uid_pass',
       'SendBeforeLoginEventLog' in src and 'MajorLogin withheld' in src)
 check('prelogin_hook_token_path',
-      'SendBeforeLoginEventLog (token path)' in src)
+      '[LOGIN-GUARD] token-path' in src and 'MajorLogin withheld' in src)
 check('protocol_stats_hook',
       "'evt': 'protocol_stats'" in src)
 check('worker_drains_cache',

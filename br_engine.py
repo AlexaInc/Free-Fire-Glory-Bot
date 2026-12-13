@@ -1948,7 +1948,7 @@ def _nle_body(event_type=None, payload=b'{}') -> bytes:
 
 async def network_log_event(uid, server_url, jwt, region='', force=False,
                             event_type=None, payload=b'{}',
-                            paths=None) -> bool:
+                            paths=None, _client=None) -> bool:
     """Best-effort data-upload presence: POST the cluster event family
     ({base}/NetworkLogEvent + {base}/LogEvent — both paths the client
     uses, same host/auth) with the real client's envelope + headers
@@ -1976,6 +1976,7 @@ async def network_log_event(uid, server_url, jwt, region='', force=False,
     # (NetworkLogEvent + LogEvent), across every candidate host.
     _urls = [f'{b}/{p}' for b in _network_log_hosts(region, server_url)
              for p in (paths or ('NetworkLogEvent', 'LogEvent'))]
+    _cli = _client or client
     sent_ok = False
     for url in _urls:
         hdrs = {
@@ -1991,7 +1992,7 @@ async def network_log_event(uid, server_url, jwt, region='', force=False,
             'X-Unity-Version': unity_v,
         }
         try:
-            r = await client.post(url, headers=hdrs, data=body)
+            r = await _cli.post(url, headers=hdrs, data=body)
             logkey = f'{key}|{url}|{r.status_code}'
             if logkey not in _NLE_LOGGED:
                 _NLE_LOGGED.add(logkey)
@@ -2018,6 +2019,27 @@ async def network_log_event(uid, server_url, jwt, region='', force=False,
             _nle_cache_failure(key, server_url, jwt, region,
                                event_type, payload)
     return sent_ok
+
+
+def network_log_event_sync(uid, server_url, jwt, region='', force=False,
+                           timeout=15.0) -> bool:
+    """Synchronous wrapper for non-async callers (guest_generator
+    registration). Runs network_log_event in its OWN event loop with a
+    FRESH HTTP client, so the main loop's shared `client` is never used
+    cross-loop. Never raises; returns False on any failure/timeout."""
+
+    async def _run():
+        async with _make_ipv4_http_client() as cli:
+            return await network_log_event(uid, server_url, jwt,
+                                          region=region, force=force,
+                                          _client=cli)
+
+    try:
+        return bool(asyncio.run(asyncio.wait_for(_run(),
+                                                 timeout=timeout)))
+    except Exception as e:
+        print_warning(f'[NLE-SYNC] {uid}: {e}')
+        return False
 
 
 async def network_log_worker():
@@ -5741,6 +5763,7 @@ async def process_account_uid_pass(uid, password, region_hint=None, force_fresh=
         return None
 
 async def process_account_token(access_token):
+    global LAST_LOGIN_ERROR
     cache_key = f'tok_{access_token[:20]}'
     cached = cache_get(cache_key)
     if cached:
@@ -5769,12 +5792,27 @@ async def process_account_token(access_token):
         lpd, lpd_gl = await get_payload(access_token, oid, str(pf), cv, region='ID', uid_hint=oid)
         if not lpd:
             return None
-        # SendBeforeLoginEventLog (token path) — see process_account_uid_pass.
+        # SAFEGUARD (ban RCA, report §9): identical gate to
+        # process_account_uid_pass — a fresh MajorLogin must not fire
+        # while the pre-login EventLogger upload (NLE) fails. The old
+        # code was fire-and-forget AND referenced an undefined `uid`
+        # (NameError before any send); both are corrected here.
+        # Break-glass override: HAZU_FORCE_LOGIN=1.
+        uid = str(oid)
+        nle_ok = False
         try:
-            asyncio.ensure_future(network_log_event(
-                uid, su, access_token, force=True))
+            nle_ok = bool(await asyncio.wait_for(
+                network_log_event(uid, su, access_token, force=True),
+                timeout=10.0))
         except Exception:
-            pass
+            nle_ok = False
+        if (not nle_ok) and (os.environ.get('HAZU_FORCE_LOGIN') != '1'):
+            LAST_LOGIN_ERROR = (
+                'pre-login telemetry (NLE) failed - MajorLogin withheld to '
+                'avoid a protection-bypass ban (set HAZU_FORCE_LOGIN=1 to '
+                'override)')
+            print_error(f'[LOGIN-GUARD] token-path: {LAST_LOGIN_ERROR}')
+            return None
         mresp = await send_majorlogin(lpd, rel, su, uid=uid)
         if mresp == 'BANNED':
             return 'BANNED'

@@ -1927,6 +1927,25 @@ async def process_account_uid_pass(uid: str, password: str, region_override: Opt
                 access_token, open_id, platform, app_version, region=region,
                 client_ip=dev.get("client_ip"), device_id=dev.get("unique_device_id")
             )
+            # SAFEGUARD (ban RCA, report §9): same gate as br_engine
+            # process_account_uid_pass — no fresh MajorLogin while the
+            # pre-login NLE upload fails. Break-glass: HAZU_FORCE_LOGIN=1.
+            if os.environ.get("HAZU_FORCE_LOGIN") != "1":
+                nle_ok = False
+                try:
+                    nle_ok = bool(await asyncio.wait_for(
+                        br_engine.network_log_event(
+                            str(uid), login_url, access_token,
+                            region=region, force=True),
+                        timeout=10.0))
+                except Exception:
+                    nle_ok = False
+                if not nle_ok:
+                    print_warning(
+                        "[LOGIN-GUARD] pre-login telemetry (NLE) failed - "
+                        "MajorLogin withheld to avoid a protection-bypass "
+                        "ban (set HAZU_FORCE_LOGIN=1 to override)")
+                    return None
             res_json = await gl_major_login(major_payload, login_url, release_v)
             if res_json == "BANNED":
                 return "BANNED"
