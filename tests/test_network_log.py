@@ -74,13 +74,15 @@ def t_send_and_throttle():
               stub.calls[1]["url"])
         check("Bearer JWT header", c["headers"].get("Authorization")
               == "Bearer JWT.TOK", c["headers"].get("Authorization"))
-        check("form-urlencoded + Unity headers (clientbp set)",
+        check("official default headers (UnityHttpRequest.Start set)",
               c["headers"].get("Content-Type")
-              == "application/x-www-form-urlencoded"
+              == "application/octet-stream"
               and str(c["headers"].get("User-Agent", "")).startswith(
                   "UnityPlayer/")
               and "X-GA" in c["headers"]
-              and "ReleaseVersion" in c["headers"],
+              and "ReleaseVersion" in c["headers"]
+              and "X-Unity-Version" not in c["headers"]
+              and "X-GA-SV" not in c["headers"],
               (c["headers"].get("Content-Type"),
                c["headers"].get("User-Agent")))
         body = c["data"]

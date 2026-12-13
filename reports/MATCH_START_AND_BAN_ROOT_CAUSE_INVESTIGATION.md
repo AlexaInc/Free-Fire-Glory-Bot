@@ -418,3 +418,135 @@ per-IP datacenter reputation is not the current cause of the503s. Ban-time state
 differed (MajorLogin verdicts came through while NLE failed) — the NLE-ban link
 stays INFERRED-high; **no ban fix claimed**. Evidence files: `uploads/summary.txt`,
 `results.json`, `control.txt` (archived by user). Monitor: `reports/nle_monitor.log`.
+
+## 21. Day 2 — official-client HTTP construction per endpoint (IL2CPP re-trace) + project alignment (2026-12-13)
+
+**Scope.** Endpoints `nanetwork/NetworkLogEvent` + `nanetwork/LogEvent` (event-log
+family), `loginbp/Ping` (presence), `loginbp` MajorLogin (guard context). All
+findings below come from disassembly of the shipped `libil2cpp.so`
+(md5 `fff935b8…`, v31 metadata shared with the dump) using a method→VA map of
+**324,247 methods** (`re_common.py` v2). Labels: **CONFIRMED** = read from code
+bodies/tables; **INFERRED** = strong structural inference, no direct read;
+**UNKNOWN** = not statically extractable.
+
+### 21.1 Complete call chain (CONFIRMED by body disasm)
+
+```
+sender (COW.EventLogger.SendNetworkEventLog@0x6cf3154 / SendBeforeLoginEventLog /
+        SendEventLog / SendEventLogJson / SendFailedEventLog, + UIModel* request
+        methods —133 dispatcher callers total, day2o census)
+  → HttpManager request-enqueue @0x8b4e9a4 (identity INFERRED-strong: body =
+      OverrideChannel@0x82c0288 → CreateRequest@0x8b4d800 → priority switch
+      w29 {2→InsertUrgentKeepOrder@267895,1→Insert@267894,0→Append@267892}
+      → HttpRequest.Start@267936; error path blr delegate code1.
+      Note: RequestPost/RequestGet/CreatePostReq methodPointer table entries are
+      literal 0x0 in this build (ground truth), so identity is body-based.)
+  → CreateRequest @0x82c3ecc: URL = Uri.EscapeUriString(String.Concat(url, cmd))
+      (NO inserted slash — config base carries it); body by reqDataType:
+      1 → protobuf serialize into MemoryStream → byte[] @obj+0x28;
+      2 → LitJson.JsonMapper.ToJson + Encoding.UTF8.GetBytes;
+      null → no body. Optional HttpManager.Encrypt() when flag set.
+      Header dict: NEW empty Dictionary @obj+0x30 + ProcessCustomHeaders@0x82c07e8
+      (customHeaders only — no defaults injected here). Timeout floor10.0s.
+  → HttpChannel queue (above) → HttpRequest.Start(token, releaseVersion)@0x82beb34
+  → UpdateUnityWebRequestStateInternal @0x82be888: state field req+0x70,
+      states0..4 (behavior-doc match):0→UnityHttpRequest.Start; poll
+      get_isDone+IsExpired; IsUnauthorized→token-refresh invoke (w2=2);
+      error→RecordIfHasError→state3→SampleTagTimeWithStringBegin(0xee,…)
+      (dump op-log match)→InvokeOnFinished.
+  → GCommon.UnityHttpRequest.Start(token, releaseVersion) @0x82c2b74 (328 insns):
+      NEWOBJ UnityWebRequest..ctor(url, method) — method string = lit19224 "POST"
+      (static handle decoded @0xad3d7e0 → (0xa0<<24)|(19224*2+1));
+      NEWOBJ UploadHandlerRaw(body@this+0x28, bool=0) → set_uploadHandler
+      (NO contentType argument; set_contentType never called);
+      NEWOBJ GCommon.StreamingDownloadHandler → set_downloadHandler;
+      SetRequestHeader ×3 fixed (see21.2) + dict loop over customHeaders;
+      SendWebRequest@0x82c3068 → state=1.
+  → OnEventLogSent @0x6cf2ad8 (382 insns): err≠0 → Debugger.Log →
+      EventGatewayReportFailed{target,phone_carrier,client_ip,errors} →
+      EventGatewayError{error,cnt} + GetNetworkName/GetClientIP/Enum.GetName;
+      failed sends land in bounded CacheFailedLogs (PlayerPrefs) retry.
+```
+
+### 21.2 Request construction details
+
+| Aspect | Official client | Label |
+|---|---|---|
+| URL | `EscapeUriString(configUrl + Enum.ToString())`; NLE URL arg = `[mgr+0xb8]→+0x40` = `GameConfig.NetworkLogServerAddr`; both `NetworkLogEvent` and `LogEvent` sent per flush | CONFIRMED (config fields + NLE tail disasm) |
+| Method | `POST` (lit19224, passed to UnityWebRequest ctor) | CONFIRMED |
+| Header 1 | `Authorization: "Bearer " + token` (String.Concat of static "Bearer " lit7124 + token arg) | CONFIRMED |
+| Header 2 | `X-GA: v1 1` (statics decoded: lit38183 / lit49792) | CONFIRMED |
+| Header 3 | `ReleaseVersion: <releaseVersion arg>` (lit20827 key; value = Start param) | CONFIRMED |
+| Header 4..n | loop over per-request `customHeaders` dict (CreateRequest: new dict + ProcessCustomHeaders) | CONFIRMED mechanism; **contents for NLE/Ping UNKNOWN** (statics not absolutely addressed) |
+| Content-Type | Unity `UploadHandlerRaw` default = `application/octet-stream` (no set_contentType in builder; no contentType ctor arg) | INFERRED-strong |
+| User-Agent | Unity native default `UnityPlayer/<v> (UnityWebRequest/1.0, libcurl/8.5.0-DEV)` — no SetRequestHeader for it; no `User-Agent` literal in metadata | INFERRED-strong |
+| `X-Unity-Version` | never set by the builder; literal absent from metadata | CONFIRMED-absent for this path |
+| `X-GA-SV`, `Accept`, `Accept-Encoding` | not in the default set; would have to arrive via customHeaders | UNKNOWN for NLE |
+| Body (event log) | `HTTP_EventLogReq` protobuf {1: event_type varint, 2: event_payload JSON-string} (reqDataType=1 branch); optional AES `Encrypt()` when flag set | CONFIRMED wire schema; encrypt flag for NLE UNKNOWN |
+| Version field | `ReleaseVersion` header value flows as the `Start(token, releaseVersion)` param (GetToken/UpdateTokenInfo) — same config `ReleaseVersion` | CONFIRMED |
+| Triggers | NLE: EventLogger send paths (+`LogConnectNotiFail`); LogEvent: same flush family; **Ping(4)**: `COW.UIModelConnectionReport.OnDectectionTaskFinished@165205` (cmd = `Enum.ToString().ToLower()` — lowercase applied on this sender only); MajorLogin: `COW.UIModelLogin.RequestLogin@170821` (dispatcher caller) | CONFIRMED (caller census) |
+
+**Invalidated results (do not reuse):** the earlier "UnityWebRequest write-API has
+zero callers" conclusion came from a 4-slot map drift (Firebase.Platform left
+unmapped in v1); corrected VAs: `SetRequestHeader@0xa236520` (callers:
+UnityHttpRequest.Start ×4 sites), `SendWebRequest@0xa236068`,
+`set_uploadHandler@0xa2355a4`, UWR `.ctor@0xa2351f8`.
+
+### 21.3 Official vs project comparison (NLE/LogEvent family)
+
+| Component | Official-client evidence | Current implementation | Difference | Required correction | Label |
+|---|---|---|---|---|---|
+| URL | `Concat(base, name)`; base from `NetworkLogServerAddr` (trailing slash) | `_network_log_hosts` rstrip('/') + `'/' + path` → identical output | none | none (pinned by test) | CONFIRMED |
+| Method | POST | `client.post` | none | none | CONFIRMED |
+| Authorization | `Bearer <token>` | `Bearer {jwt}` | none | none | CONFIRMED |
+| X-GA | `v1 1` | `v1 1` | none | none | CONFIRMED |
+| ReleaseVersion | config `ReleaseVersion` | `_nle_release()` from version cache | none (same source family) | none (pinned by test) | CONFIRMED |
+| Content-Type | octet-stream (UploadHandlerRaw default) | was `application/x-www-form-urlencoded` (borrowed from loginbp set) | **wrong value** | **CHANGED → `application/octet-stream`** | INFERRED-strong |
+| X-Unity-Version | not set on this path | was sent | extra undocumented field | **REMOVED** from NLE | CONFIRMED-absent |
+| X-GA-SV / Accept / Accept-Encoding | not in default set; customHeaders unknown | were sent | extra, unverified for NLE | **REMOVED** from NLE (loginbp/Garena paths untouched — capture-based) | UNKNOWN→omitted per no-invented-fields |
+| User-Agent | Unity native default | replicated format exactly | none | none | INFERRED-strong |
+| Body schema | protobuf {1 varint, 2 JSON-string}, optional AES | `_nle_body`: same wire + AES-CBC pad | none visible | none | CONFIRMED wire / INFERRED encrypt |
+| Path casing | `Enum.ToString()` (no ToLower on NLE sender) | `NetworkLogEvent` / `LogEvent` | none | none | CONFIRMED |
+| Error handling | err→OnEventLogSent→EventGatewayReportFailed/Error + bounded cache retry | 200 ok / non-200 & exc → `_nle_cache_failure` (bounded200) → worker retry | ours doesn't parse body into EventGatewayError (observability only) | none required (behavioral parity kept) | CONFIRMED both |
+| Triggers | per-event + pre-login senders; both paths per flush | worker loop60s throttle + both paths per flush | timing differs (bot is presence-driven, not UI-event-driven) | documented; no change (would require event instrumentation) | CONFIRMED |
+| Login safety | n/a | centralized guard over every MajorLogin entry | n/a | preserved; e2e test: real NLE503 → MajorLogin withheld | CONFIRMED (tests) |
+
+### 21.4 Implemented corrections & changed files
+
+- `br_engine.py` — `network_log_event()` header set replaced with the official
+  default set (`User-Agent`, `Authorization`, `X-GA`, `ReleaseVersion`,
+  `Content-Type: application/octet-stream`); docstring rewritten to carry the
+  §21.1/21.2 evidence. **No guard code touched**; loginbp/Garena/MajorLogin
+  header sets untouched (capture-based, outside this endpoint scope).
+- `tests/test_nle_http.py` — **new,33 checks**: exact URL (both paths, no double
+  slash, config-host concatenation), POST method, exact header membership +
+  forbidden-header absence, body wire bytes (varint/len-delim tags, AES
+  round-trip, event_type enum), ReleaseVersion↔config consistency,
+  200/4xx/503/exception handling with bounded cache, **end-to-end guard: real
+  NLE against a503 mock → MajorLogin never called + LAST_LOGIN_ERROR set**,
+  source-level guard markers.
+- `tests/test_network_log.py` — one stale expectation updated from the old
+  loginbp-borrowed header set to the official default set.
+
+### 21.5 Test results
+
+Full suite: **23 files OK,0 failed (FAILF=0)** — includes login_guard (17),
+eventlog (19), network_log, and the new nle_http (33). No network calls, no
+login attempts, no live experiments were made.
+
+### 21.6 Remaining unknowns / blockers
+
+1. **customHeaders dict contents** per sender (would settle X-GA-SV/Accept on
+   NLE and Content-Type on loginbp) — statics are runtime-indirect; UNKNOWN.
+2. **Enum box value encoding**: senders box `{type, monitor=-1, value@+16}`
+   (value extractor `ldr x0,[x19],#0x10`); NLE value=0x135(309), detection=0x137
+   — no metadata field default equals309/311 under either LEB decode, so the
+   value→name resolution inside `Enum.InternalFormat` was not fully pinned; the
+   path **names** (`NetworkLogEvent`/`LogEvent`/`Ping`) remain CONFIRMED from
+   metadata + dump + behavior doc. UNKNOWN (does not affect our path strings).
+3. **Encrypt flag** for the NLE request (slot mapping of sender stack args to
+   RequestPost params ambiguous) — ours encrypts (dump-era evidence), official
+   may not. UNKNOWN.
+4. **HTTP tier still503** (monitor `reports/nle_monitor.log`) — matching request
+   format is **not** proof of server acceptance; revalidation only after recovery
+   and only with explicit approval. No ban fix claimed.

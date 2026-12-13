@@ -124,3 +124,34 @@ No fresh-account experiments; no login attempts while the tier is503.
 > branch; guard holds everywhere; monitor running for recovery. The6/6 NLE-ban
 > correlation remains high-confidence inference; no ban fix is claimed until the
 > tier recovers and a validated NLE success is observed.
+
+## Day 2 (2026-12-13) — official-client HTTP re-trace + NLE alignment
+
+**Done (P1, concrete implementation):**
+- IL2CPP request chain fully traced on the shipped `libil2cpp.so` (method→VA map
+  v2,324,247 methods): sender → HttpManager enqueue@0x8b4e9a4 →
+  CreateRequest@0x82c3ecc (URL = `EscapeUriString(url+cmd)`, body by reqDataType:
+  protobuf / LitJson-UTF8 / none, optional Encrypt) → queue →
+  `UnityHttpRequest.Start@0x82c2b74` = UnityWebRequest ctor(url, **POST**) +
+  UploadHandlerRaw + **3 fixed headers: `Authorization: Bearer <t>`,
+  `X-GA: v1 1`, `ReleaseVersion: <cfg>`** + customHeaders loop → SendWebRequest →
+  state machine0..4 → OnEventLogSent (bounded failed-log cache). Report §21.
+- Trigger census:133 dispatcher callers; **Ping(4) sender =
+  UIModelConnectionReport.OnDectectionTaskFinished** (cmd lowercased on that
+  sender only); NLE/LogEvent = EventLogger family, both paths per flush.
+- **Corrections implemented** (br_engine `network_log_event`): Content-Type →
+  `application/octet-stream` (official UploadHandlerRaw default); removed
+  undocumented `X-Unity-Version`, `X-GA-SV`, `Accept`, `Accept-Encoding` from the
+  NLE path only (loginbp/Garena sets untouched — capture-based). Guard untouched.
+- **Tests:** new `tests/test_nle_http.py` (33 checks: exact URLs, POST, header
+  set + forbidden-header absence, body wire bytes + types, version consistency,
+  200/4xx/503/exception handling, **e2e: real NLE503 → MajorLogin withheld**);
+  one stale expectation in `test_network_log.py` updated. **Full suite:23 files
+  OK, FAILF=0.** No logins, no live experiments.
+- Unknowns logged in §21.6: customHeaders contents (statics indirect), enum box
+  value encoding (path names remain CONFIRMED), NLE encrypt flag. HTTP tier still
+  503 (monitor running) — format match ≠ acceptance; no ban fix claimed.
+
+**Next:** watch `reports/nle_monitor.log` for tier recovery → re-probe pair →
+(only with approval) single sanctioned validation login; begin In-Match Control
+only after P1 verified resolution.

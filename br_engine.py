@@ -1951,9 +1951,30 @@ async def network_log_event(uid, server_url, jwt, region='', force=False,
                             paths=None, _client=None) -> bool:
     """Best-effort data-upload presence: POST the cluster event family
     ({base}/NetworkLogEvent + {base}/LogEvent — both paths the client
-    uses, same host/auth) with the real client's envelope + headers
-    (exact _post_clientbp set). Throttled per uid; never raises.
-    Failures are cached for the worker's retry cycle."""
+    uses, same host/auth) with the real client's envelope + headers.
+
+    Header set aligned to the OFFICIAL client's request builder
+    (IL2CPP re-trace 2026-12-13, report §21):
+      GCommon.UnityHttpRequest.Start(token, releaseVersion)@0x82c2b74
+      performs exactly three fixed SetRequestHeader calls —
+        Authorization = "Bearer " + token        (String.Concat)
+        X-GA          = "v1 1"                  (static strings)
+        ReleaseVersion= <releaseVersion arg>    (param)
+      — plus one loop applying the per-request customHeaders dict
+      (contents not statically extractable; UNKNOWN for this path).
+      UploadHandlerRaw is constructed WITHOUT a contentType argument
+      and set_contentHandler/set_contentType is never called, so the
+      Content-Type is Unity's UploadHandlerRaw default
+      (application/octet-stream).  User-Agent is UnityWebRequest's
+      native default (no SetRequestHeader for it; no 'User-Agent'
+      literal exists in global-metadata).  'X-Unity-Version' has no
+      literal in the build and is never set by the builder — it is
+      NOT sent on this path.  X-GA-SV / Accept / Accept-Encoding are
+      likewise absent from the official default set and unverified
+      for this path (customHeaders UNKNOWN) — omitted per the
+      no-invented-fields rule.
+    Throttled per uid; never raises.  Failures are cached for the
+    worker's retry cycle."""
     key = str(uid or '')
     if not jwt or not key or not (server_url or region):
         return False
@@ -1979,17 +2000,16 @@ async def network_log_event(uid, server_url, jwt, region='', force=False,
     _cli = _client or client
     sent_ok = False
     for url in _urls:
+        # Official default header set — see docstring (report §21).
+        # Do NOT add X-Unity-Version / X-GA-SV / Accept here: they are
+        # not part of the re-traced official builder for this path.
         hdrs = {
             'User-Agent': f'UnityPlayer/{unity_v} (UnityWebRequest/1.0, '
                           f'libcurl/8.5.0-DEV)',
-            'Accept': '*/*',
-            'Accept-Encoding': 'deflate, gzip',
             'Authorization': f'Bearer {jwt}',
             'X-GA': 'v1 1',
-            'X-GA-SV': str(int(time.time())),
             'ReleaseVersion': rel,
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'X-Unity-Version': unity_v,
+            'Content-Type': 'application/octet-stream',
         }
         try:
             r = await _cli.post(url, headers=hdrs, data=body)
