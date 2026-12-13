@@ -371,3 +371,41 @@ SOFT LINK (marked, not inferred as fact): the in-code construction `key = "T_20_
 ### 19.7 Still open
 
 `{3:2}` / `{3:7}` / `{3:5}` invite-reply field semantics (proto decode) — next after this.
+
+## 20. Ban review Day 1 — guard-gap corrections + probe state (2026-12-11)
+
+Five-day deadline work (priority order: ban → in-match). Daily log lives in
+`reports/PROGRESS_5DAY.md`; this section keeps the evidence record.
+
+**Fresh-MajorLogin call-site audit (all paths):**
+
+| Path | State before | State after (`e827ad9`) |
+|---|---|---|
+| `br_engine.process_account_uid_pass` (live uid/password — the only path used by the running bot; `[LOGIN] Guest` in live log) | guarded (`d2ff814`) | unchanged |
+| `br_engine.process_account_token` (cached-token fast path OK; fresh path) | **unguarded**: NLE fire-and-forget (`ensure_future`) + **undefined `uid`** (latent NameError before any send) | awaited gate (10 s, withhold, break-glass) + `uid=str(oid)` |
+| `guest_generator.create_one` registration (MajorLogin ×3) | **no NLE at all** | awaited gate before first MajorLogin via new `network_log_event_sync` (own loop + fresh httpx client) |
+| `app.py` local `process_account_uid_pass` (only reachable from dead local loop) | unguarded | same gate added (defense-in-depth) |
+| `br_engine.gl_major_login` / `app.py` task wiring | br_engine copy = **dead (0 callers)**; app tasks use `br_engine.account_loop_guest` | noted, no change |
+
+**Probe state (2026-12-11, this egress, POST-empty + GET):** `nanetwork.ggblueshark.com`
+(NetworkLogEvent/LogEvent/root) **503**; `loginbp.ppmainecoonghj.com` (Ping/MajorLogin)
+**503**; `client.us.freefiremobile.com` **503**; `bdnetwork.ggblueshark.com` **000**
+(connect fail; earlier TLS hostname mismatch); `version.ggwhitehawk.com/live/ver.php`
+**200** (`remote_version=1.134.21`, `latest_release_version=OB55`); `example.com` 200.
+Live bot log since last review: only cached-session logins; NLE attempts all failed
+(503, later "server disconnected"); **no HTTP 200 for NLE in any workspace log** —
+so the6/6 NLE-ban correlation remains **confounded** with egress-IP reputation
+(the §16 home-IP discriminator is still the decisive test).
+
+**Version compatibility:** live ver.php (reachable) supplies OB55/1.134.21; the
+br_engine fallback tuple is stale (`OB55`/`1.132.21`) but only used if ver.php fails
+(it did not). Cached account records carry `client_version:1.132.21` — recorded as
+a drift observation, not yet evidence of harm (no ban attributed to it).
+
+**Tests:** `test_login_guard` 17/17 (was5), `test_eventlog` 19/19 (marker updated to
+the gate semantics), full suite **22 files FAILF=0**.
+
+**Not claimed:** no ban "fix" — the guard prevents *our* risky logins; whether NLE
+success actually changes ban outcomes cannot be verified from this egress and will
+not be asserted without the home-network result (and, if later approved, one
+sanctioned validation login — never fresh-account experiments).
