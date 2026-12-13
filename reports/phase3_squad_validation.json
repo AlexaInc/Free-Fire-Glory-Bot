@@ -1,0 +1,26 @@
+{
+  "squad": "group_y1",
+  "region": "BD",
+  "mode": "CS_NORMAL",
+  "roster_size": 4,
+  "participants": [
+    {
+      "uid": "8554940354",
+      "session": "BANNED"
+    },
+    {
+      "uid": "8555463415",
+      "session": "BANNED"
+    },
+    {
+      "uid": "8555211199",
+      "session": "BANNED"
+    },
+    {
+      "uid": "8555540201",
+      "session": "BANNED"
+    }
+  ],
+  "verdict": "SESSIONS_INCOMPLETE",
+  "ts": "2026-12-13T14:11:52"
+}

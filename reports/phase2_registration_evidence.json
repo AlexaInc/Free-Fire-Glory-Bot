@@ -1,0 +1,41 @@
+{
+  "count_requested": 2,
+  "registered": 2,
+  "accounts": [
+    {
+      "uid": "8563064044",
+      "account_id": "19420086086",
+      "name": "HZU_CTQ6Z",
+      "region": "BD",
+      "level": 2,
+      "exp": 48,
+      "activation": true,
+      "status": "ACTIVE",
+      "player_env": "mobile",
+      "lock_region": "BD",
+      "note_region": null,
+      "date_created": "2026-12-13 14:10:15",
+      "server_host": "clientbp.ppmainecoonghj.com"
+    },
+    {
+      "uid": "8563064424",
+      "account_id": "19420087214",
+      "name": "HZU_68WRT",
+      "region": "BD",
+      "level": 2,
+      "exp": 48,
+      "activation": true,
+      "status": "ACTIVE",
+      "player_env": "mobile",
+      "lock_region": "BD",
+      "note_region": null,
+      "date_created": "2026-12-13 14:10:20",
+      "server_host": "clientbp.ppmainecoonghj.com"
+    }
+  ],
+  "persisted_uids": [
+    "8563064044",
+    "8563064424"
+  ],
+  "ts": "2026-12-13T14:10:21"
+}

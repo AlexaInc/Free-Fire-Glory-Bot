@@ -1,0 +1,78 @@
+{
+  "squad": "group_hz1",
+  "region": "BD",
+  "mode": "CS_NORMAL",
+  "roster_size": 4,
+  "roster_uids": [
+    "8563154148",
+    "8563154413",
+    "8563154728",
+    "8563155093"
+  ],
+  "spare_uids": [
+    "8563155535",
+    "8563155875",
+    "8563156186",
+    "8563156517"
+  ],
+  "participants": [
+    {
+      "uid": "8563154148",
+      "account_id": "19420330824",
+      "nickname": "HZU_IMYOT",
+      "region": "BD",
+      "material_hit": true,
+      "material_fresh": true,
+      "session": "VALID",
+      "proof_stage": "GetLoginData",
+      "server_nickname": "",
+      "server_level": 0,
+      "error": "",
+      "banned_flag": false
+    },
+    {
+      "uid": "8563154413",
+      "account_id": "19420331890",
+      "nickname": "HZU_IO80Y",
+      "region": "BD",
+      "material_hit": true,
+      "material_fresh": true,
+      "session": "VALID",
+      "proof_stage": "GetLoginData",
+      "server_nickname": "",
+      "server_level": 0,
+      "error": "",
+      "banned_flag": false
+    },
+    {
+      "uid": "8563154728",
+      "account_id": "19420332815",
+      "nickname": "HZU_PL8QB",
+      "region": "BD",
+      "material_hit": true,
+      "material_fresh": true,
+      "session": "VALID",
+      "proof_stage": "GetLoginData",
+      "server_nickname": "",
+      "server_level": 0,
+      "error": "",
+      "banned_flag": false
+    },
+    {
+      "uid": "8563155093",
+      "account_id": "19420333659",
+      "nickname": "HZU_8TU9G",
+      "region": "BD",
+      "material_hit": true,
+      "material_fresh": true,
+      "session": "VALID",
+      "proof_stage": "GetLoginData",
+      "server_nickname": "",
+      "server_level": 0,
+      "error": "",
+      "banned_flag": false
+    }
+  ],
+  "verdict": "PASS",
+  "ts": "2026-12-13T14:38:20"
+}
