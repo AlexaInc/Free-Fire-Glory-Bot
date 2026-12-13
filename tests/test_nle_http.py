@@ -136,28 +136,28 @@ check('hdr_no_accept', 'Accept' not in h and 'Accept-Encoding' not in h)
 
 
 # ------------------------------------------------------------------
-# 4. body serialization: AES-CBC envelope over protobuf {1:varint,2:str}
+# 4. body serialization: edge-accepted JSON schema (live §21.7)
 # ------------------------------------------------------------------
-def _dec(b):
-    pt = AES.new(E.AES_KEY, AES.MODE_CBC, E.AES_IV).decrypt(b)
-    return pt[:-pt[-1]]
-
+import json as _json
 
 body = c.calls[0]['data']
 check('body_is_bytes', isinstance(body, (bytes, bytearray)))
-check('body_block_aligned', len(body) % 16 == 0, len(body))
-pt = _dec(body)
-check('wire_default', pt == b'\x08\x00\x12\x02{}', pt.hex())
-# field1 = varint (tag0x08), field2 = length-delimited (tag 0x12)
-check('wire_field1_varint', pt[0] == 0x08, hex(pt[0]))
-check('wire_field2_len_delim', pt[2] == 0x12, hex(pt[2]))
+check('body_default_exact',
+      bytes(body) == b'{"event_type":"NONE","event_payload":"{}"}',
+      repr(bytes(body)))
+_d = _json.loads(bytes(body))
+check('body_field_types',
+      isinstance(_d.get('event_type'), str)
+      and isinstance(_d.get('event_payload'), str), repr(_d))
+check('body_not_aes_block', len(body) % 16 != 0, len(body))
 c3 = FakeClient(200)
 asyncio.run(E.network_log_event('uid-b', 'https://x.invalid', 'j',
                                 region='NA', force=True, _client=c3,
                                 event_type=E.EVENT_TYPE_ENUM['WEAPON'],
                                 payload=b'{"k":1}'))
-pt3 = _dec(c3.calls[0]['data'])
-check('wire_weapon_type', pt3 == b'\x08\x02\x12\x07{"k":1}', pt3.hex())
+d3 = _json.loads(c3.calls[0]['data'])
+check('body_weapon_name',
+      d3 == {'event_type': 'WEAPON', 'event_payload': '{"k":1}'}, repr(d3))
 check('event_type_in_enum', E.EVENT_TYPE_ENUM['WEAPON'] == 2)
 
 # ------------------------------------------------------------------
@@ -176,6 +176,22 @@ try:
 finally:
     E._VER_CACHE.clear()
     E._VER_CACHE.update(saved_vc)
+
+# ReleaseVersion must never be empty (edge503s empty/garbage values)
+saved_rel_cache = dict(E._VER_CACHE)
+saved_nle_rel = dict(E._NLE_REL_CACHE)
+try:
+    E._VER_CACHE.clear()
+    E._NLE_REL_CACHE.clear()
+    rel_cold = E._nle_release('ZZ')
+    check('release_never_empty_cold',
+          bool(rel_cold) and rel_cold.startswith('OB'),
+          repr(rel_cold))
+finally:
+    E._VER_CACHE.clear()
+    E._VER_CACHE.update(saved_rel_cache)
+    E._NLE_REL_CACHE.clear()
+    E._NLE_REL_CACHE.update(saved_nle_rel)
 
 # ------------------------------------------------------------------
 # 6. error handling: 200 / 4xx / 503 / exception -> cache + False

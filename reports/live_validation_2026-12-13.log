@@ -1,0 +1,38 @@
+[2026-12-13T13:28:15+00:00] LIVE VALIDATION START (no logins, cached tokens only)
+[2026-12-13T13:28:15+00:00] HAZU_FORCE_LOGIN=None (must be unset)
+[2026-12-13T13:28:15+00:00] body = b'{"event_type":"NONE","event_payload":"{}"}'
+[2026-12-13T13:28:16+00:00] RAW POST https://sgnetwork.ggblueshark.com/NetworkLogEvent -> 200 server= body=b''
+[2026-12-13T13:28:17+00:00] RAW POST https://sgnetwork.ggblueshark.com/LogEvent -> 200 server= body=b''
+[2026-12-13T13:28:17+00:00] RAW POST https://nanetwork.ggblueshark.com/NetworkLogEvent -> 200 server= body=b''
+[2026-12-13T13:28:17+00:00] RAW POST https://loginbp.ppmainecoonghj.com/Ping -> 200 server= body=b''
+[2026-12-13T13:28:18+00:00] NEGATIVE CONTROL no-ReleaseVersion -> 503 (root cause: must be 503)
+[2026-12-13T13:28:18+00:00] using cached token uid=8554449210 region=BD (NO login performed)
+[96m[13:28:19] [HAZU i] [NLE] 8554449210 data-upload OK -> https://bdnetwork.ggblueshark.com/NetworkLogEvent HTTP200[0m
+[96m[13:28:20] [HAZU i] [NLE] 8554449210 data-upload OK -> https://bdnetwork.ggblueshark.com/LogEvent HTTP200[0m
+[93m[13:28:20] [HAZU !] [NLE] 8554449210 https://clientbp.ppmainecoonghj.com/NetworkLogEvent -> HTTP 404 404 page not found[0m
+[93m[13:28:20] [HAZU !] [NLE] 8554449210 https://clientbp.ppmainecoonghj.com/LogEvent -> HTTP 404 404 page not found[0m
+[2026-12-13T13:28:20+00:00] network_log_event -> True (True = BOTH paths HTTP200)
+[2026-12-13T13:28:20+00:00] failures cached after run: 2 (0 expected on success)
+Traceback (most recent call last):
+  File "<stdin>", line 74, in <module>
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 196, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/runners.py", line 119, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/asyncio/base_events.py", line 726, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "<stdin>", line 71, in _ping
+TypeError: send_ping() got an unexpected keyword argument 'region'
+[2026-12-13T13:28:40+00:00] send_ping args: account_id=19397196265 region=BD release=OB55
+[2026-12-13T13:28:40+00:00] send_ping -> True (True = HTTP200)
+[2026-12-13T13:28:40+00:00] LAST_LOGIN_ERROR='' (no login attempted)
+[2026-12-13T13:28:40+00:00] PING VALIDATION OK
+OK
+[RESTART] teams/*.json stashed -> stopped hazu-bot-live-na-squad3-4d9126e8 ->
+[RESTART] started hazu-bot-live-na-squad3-a51cea75 (pid 86261, HAZU_FRAME_LOG=1 python3 app.py)
+[RESTART] boot: Control Panel Online, 0 teams autoloaded, 0 [LOGIN] lines -> SURVIVED
+[RESTART] team file restored (inert until next boot); zero logins performed overall
+[RESTART] PASS: restart survival without any MajorLogin

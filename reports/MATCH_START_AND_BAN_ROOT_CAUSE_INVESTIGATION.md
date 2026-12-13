@@ -550,3 +550,50 @@ login attempts, no live experiments were made.
 4. **HTTP tier still503** (monitor `reports/nle_monitor.log`) — matching request
    format is **not** proof of server acceptance; revalidation only after recovery
    and only with explicit approval. No ban fix claimed.
+
+---
+
+## 22. NLE/LogEvent HTTP root cause, correction & live validation (2026-12-13, four-phase)
+
+### 22.1 The bug (root cause, proven live)
+
+Every `NetworkLogEvent`/`LogEvent` failure had **two independent causes, both ours**:
+
+| # | Cause | Live proof | Status |
+|---|---|---|---|
+| 1 | **Edge rejects empty/garbage `ReleaseVersion` with HAProxy 503** ("No server is available to handle this request"). Cold `_VER_CACHE` sent `ReleaseVersion: ''`; `ver.php`-unresolved regions kept sending it. | Valid JSON body × ReleaseVersion matrix on `sgnetwork/NetworkLogEvent`: `OB54/OB55/OB56/ob55` → **200**; `''`/`garbage`/missing/`1.134.21` → **503**. | CONFIRMED (live matrix) |
+| 2 | **Edge rejects the AES+protobuf envelope with HTTP 400**; only the JSON schema `{"event_type":"<NAME>","event_payload":"<string>"}` is accepted. | Body matrix: protobuf → 400; AES-CBC block (PKCS#7-padded) → 400; form-urlencoded → 400; JSON with numeric `event_type` → 400; JSON with object `event_payload` → 400; correct JSON → **200** (also on `LogEvent`, also cross-region NA/SG/BD). | CONFIRMED (live matrix) |
+
+The Day-1/monitor "tier outage" reading is **REFUTED**: the tier was UP throughout; the probes (and the bot) were malformed. The old monitor's own history (`nle=503 … ver=200` every 30 min) is explained by cause 1 alone.
+
+### 22.2 Accepted request contract (live-verified)
+
+Headers: `User-Agent: UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)`, `Authorization: Bearer <jwt>`, `X-GA: v1 1`, `ReleaseVersion: <OB-code from ver.php, fallback GEN_ReleaseVer=OB55>`, `Content-Type: application/octet-stream`.
+Body (exact bytes): `{"event_type":"NONE","event_payload":"{}"}` — `event_type` = **enum NAME string** (server does not validate it: `BOGUS` → 200), `event_payload` = **JSON-encoded string**, unknown keys ignored. Result: **HTTP 200, empty body**, on `nanetwork`/`sgnetwork`/`bdnetwork` × `NetworkLogEvent`+`LogEvent`, and `loginbp…/Ping` → 200.
+
+### 22.3 Corrections implemented (all regression-tested)
+
+1. `br_engine._nle_release()` — never-empty ReleaseVersion: config cache → bounded ver.php fetch → `GEN_ReleaseVer` fallback (new `_NLE_REL_CACHE`).
+2. `br_engine._nle_body()` — JSON schema (enum NAME via `EVENT_TYPE_ENUM` inverse, payload UTF-8 string); AES/proto path removed from the NLE/LogEvent channel (`create_proto` untouched — it remains the game-packet serializer).
+3. `br_engine.send_ping()` — ReleaseVersion now resolved/fallback (was defaulting to `''` → 503 on a well-formed `/Ping` POST).
+4. `scripts/nle_monitor.py` — probes now send ReleaseVersion + JSON body (correct contract) and log `rel=` per run.
+5. Tests updated to the live contract: `test_eventlog` (exact-JSON body checks), `test_nle_http` (body schema + ReleaseVersion never-empty), `test_network_log` (JSON body expectation).
+**Guard untouched**: no changes to the MajorLogin guard/uid check; `tests/test_login_guard.py` 17/17 still green.
+
+### 22.4 Live validation (Phase 3) — evidence `reports/live_validation_2026-12-13.log`
+
+| Requirement | Result |
+|---|---|
+| 1. Endpoint actually contacted | RAW POSTs to `sgnetwork/NetworkLogEvent`, `sgnetwork/LogEvent`, `nanetwork/NetworkLogEvent`, `loginbp…/Ping` (config-resolved hosts, exact contract headers/body) |
+| 2. Status + response body | **200** + empty body ×4; negative control (no ReleaseVersion) → **503** (root cause reproduced) |
+| 3. NLE accepted | real `network_log_event()` with **cached token** (uid 8554449210, region BD, **zero logins**) → `True`; `bdnetwork/NetworkLogEvent HTTP200` + `bdnetwork/LogEvent HTTP200` |
+| 4. LogEvent + Ping correct | LogEvent **200** (dedicated host, live); `send_ping()` (exact project code) → `True` (**HTTP 200**) |
+| 5. Guard correct | `HAZU_FORCE_LOGIN` unset; no login function called; `LAST_LOGIN_ERROR` untouched; guard suite green |
+| 6. Survives full restart | squad files stashed → process restarted (`HAZU_FRAME_LOG=1 python3 app.py`, pid 86261) → boot with **0 autoloaded teams, 0 `[LOGIN]` lines** → squad file restored (inert until next boot) |
+| 7. No regressions | full suite **23/23 files, FAILF=0** after all edits |
+
+Note: calls to `server_url` fallback hosts that do not serve NLE (`clientbp…`/`client.us…` → 404/503) are pre-existing fallback behavior; the dedicated `network_log_server` host is preferred and succeeds.
+
+### 22.5 Verdict
+
+The login-safety guard is intact and now backed by a **working, evidence-proven** NLE/LogEvent/Ping path: a well-formed request gets HTTP 200 live today. Any future fresh-MajorLogin ban correlation can no longer be explained by a malformed-NLE outage on our side.

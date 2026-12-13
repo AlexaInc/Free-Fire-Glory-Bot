@@ -1897,16 +1897,41 @@ def _network_log_hosts(region, server_url) -> list:
     return out
 
 
+_NLE_REL_CACHE: dict = {}
+
+
 def _nle_release(region) -> str:
-    """ReleaseVersion from the already-fetched config cache only (no
-    network from this path; login always warmed it)."""
+    """ReleaseVersion for the NLE edge — LIVE-PROBED as REQUIRED
+    (report §21.7): empty/garbage/absent ReleaseVersion is rejected by
+    the edge with HTTP503 (HAProxy 'no server'); only a well-formed
+    value reaches the backend.  Order: warmed login cache -> one bounded
+    version-config fetch (benign GET, same endpoint the login flow
+    already uses) -> GEN_ReleaseVer constant (= config
+    latest_release_version; never an invented value)."""
+    reg = str(region or '').upper()
     try:
-        reg = str(region or '').upper()
         if reg and reg in _VER_CACHE:
-            return str(_VER_CACHE[reg][0][0])
+            v = str(_VER_CACHE[reg][0][0] or '')
+            if v:
+                return v
     except Exception:
         pass
-    return ''
+    if reg and reg in _NLE_REL_CACHE:
+        return _NLE_REL_CACHE[reg]
+    v = ''
+    try:
+        url = (f'https://version.ggwhitehawk.com/live/ver.php?version=1.134.21'
+               f'&lang=en&device=android&channel=android'
+               f'&appstore=googleplay&region={reg or "SG"}'
+               f'&whitelist_version=1.3.0&whitelist_sp_version=1.0.0')
+        r = httpx.get(url, timeout=8.0, verify=False)
+        v = str((r.json() or {}).get('latest_release_version') or '')
+    except Exception:
+        v = ''
+    if not v:
+        v = GEN_ReleaseVer
+    _NLE_REL_CACHE[reg] = v
+    return v
 
 
 # HTTP_EventLogReq field numbers + EventType enum — RE'd from the APK's
@@ -1934,16 +1959,33 @@ def _nle_cache_failure(key, server_url, jwt, region, event_type, payload):
 
 
 def _nle_body(event_type=None, payload=b'{}') -> bytes:
-    """HTTP_EventLogReq {1: event_type, 2: event_payload} — encrypted
-    with the SAME envelope as the working ServiceMessageTypeHTTP calls
-    (GiveAccountNewbieRoles etc.): protobuf -> PKCS7 -> AES-CBC.
-    create_proto serializes every field explicitly, so NONE=0 still
-    reaches the wire (0800)."""
-    if event_type is None:
-        event_type = EVENT_TYPE_ENUM['NONE']
-    pt = create_proto({1: int(event_type), 2: bytes(payload)})
-    pt = pad(pt, AES.block_size)
-    return AES.new(AES_KEY, AES.MODE_CBC, AES_IV).encrypt(pt)
+    """NLE request body in the schema the EDGE ACCEPTS (live-probed
+    2026-12-13, report §21.7): a JSON object with event_type as the
+    enum NAME string and event_payload as a JSON string.  The edge
+    rejects protobuf and AES envelopes, numeric event_type, and
+    object-valued event_payload with HTTP400 'invalid request body';
+    only a well-formed ReleaseVersion header + this JSON shape returns
+    HTTP200.  event_type values map through EVENT_TYPE_ENUM (metadata-
+    derived); unknown values fall back to NONE (no fabricated category)."""
+    name = 'NONE'
+    if event_type is not None:
+        try:
+            ival = int(event_type)
+            for k, v in EVENT_TYPE_ENUM.items():
+                if v == ival:
+                    name = k
+                    break
+        except Exception:
+            name = 'NONE'
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            ptxt = bytes(payload).decode('utf-8')
+        except UnicodeDecodeError:
+            ptxt = bytes(payload).decode('utf-8', 'replace')
+    else:
+        ptxt = str(payload)
+    return json.dumps({'event_type': name, 'event_payload': ptxt},
+                      separators=(',', ':')).encode('utf-8')
 
 
 async def network_log_event(uid, server_url, jwt, region='', force=False,
@@ -2204,6 +2246,9 @@ async def send_ping(account_id, token, release_version, ping_url=None):
         now_ms = int(time.time() * 1000)
         payload = struct.pack('<Q', acc & 18446744073709551615) + struct.pack('<Q', now_ms & 18446744073709551615)
         req_id = secrets.token_urlsafe(18)[:22]
+        # ReleaseVersion is edge-required (report §21.7): empty/garbage
+        # values are answered with HTTP503 — never send an empty one.
+        release_version = str(release_version or '').strip() or GEN_ReleaseVer
         hdrs = {'accept': '*/*', 'accept-encoding': 'deflate, gzip', 'authorization': f'Bearer {token}', 'content-type': 'application/x-www-form-urlencoded', 'releaseversion': release_version, 'user-agent': 'UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)', 'x-ga': 'v1 1', 'x-unity-version': '2018.4.12f1'}
         r = await client.post(str(ping_url or PING_URL), headers=hdrs, content=payload, timeout=PING_TIMEOUT)
         return r.status_code == 200

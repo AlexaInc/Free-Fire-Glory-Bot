@@ -6,6 +6,7 @@ Offline: stubs br_engine.client, asserts URL/headers/body/throttle/
 error-tolerance and the login/worker wiring. No network.
 """
 import asyncio
+import json
 import os
 import sys
 
@@ -86,10 +87,13 @@ def t_send_and_throttle():
               (c["headers"].get("Content-Type"),
                c["headers"].get("User-Agent")))
         body = c["data"]
-        check("encrypted protobuf envelope (non-empty, AES-block "
-              "aligned)", isinstance(body, bytes) and len(body) > 0
-              and len(body) % 16 == 0, len(body) if body is not None
-              else None)
+        check("JSON body (edge-accepted schema: event_type str, "
+              "event_payload str)",
+              isinstance(body, bytes) and body.startswith(b"{")
+              and json.loads(body.decode())["event_type"] == "NONE"
+              and isinstance(json.loads(body.decode())["event_payload"],
+                             str),
+              body[:80] if body is not None else None)
         # second call inside the60s window is throttled
         ok2 = _run(br_engine.network_log_event(
             "8557910196", "https://clientbp.ggblueshark.com/", "JWT.TOK"))

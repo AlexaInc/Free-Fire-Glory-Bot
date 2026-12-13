@@ -45,18 +45,24 @@ check('wire_none', raw_none == b'\x08\x00\x12\x02{}', raw_none.hex())
 raw_w = E.create_proto({1: 2, 2: b'{}'})
 check('wire_weapon', raw_w == b'\x08\x02\x12\x02{}', raw_w.hex())
 
-# --- 3. _nle_body envelope: AES-CBC + PKCS7 roundtrip -------------
-def _dec(b):
-    pt = AES.new(E.AES_KEY, AES.MODE_CBC, E.AES_IV).decrypt(b)
-    return pt[:-pt[-1]]
+# --- 3. _nle_body: edge-accepted JSON schema (live-probed §21.7) --
+# The Garena edge rejects protobuf/AES envelopes and numeric
+# event_type with HTTP400; only this JSON shape returns HTTP200.
+import json as _json
 
 b0 = E._nle_body()
-check('body_default_is_none', _dec(b0) == b'\x08\x00\x12\x02{}',
-      _dec(b0).hex())
-check('body_block_aligned', len(b0) % 16 == 0, len(b0))
+check('body_default_exact',
+      b0 == b'{"event_type":"NONE","event_payload":"{}"}', repr(b0))
+_d0 = _json.loads(b0)
+check('body_field_types',
+      isinstance(_d0.get('event_type'), str)
+      and isinstance(_d0.get('event_payload'), str), repr(_d0))
 b2 = E._nle_body(E.EVENT_TYPE_ENUM['WEAPON'], b'{"a":1}')
-check('body_weapon_payload', _dec(b2) == b'\x08\x02\x12\x07{"a":1}',
-      _dec(b2).hex())
+check('body_weapon_payload',
+      b2 == b'{"event_type":"WEAPON","event_payload":"{\\"a\\":1}"}',
+      repr(b2))
+check('body_is_json_not_aes',
+      len(b0) % 16 != 0 and b0.startswith(b'{'), len(b0))
 
 # --- 4. HTTP behavior: dual paths + failed-cache (MOCK client) ----
 class FakeResp:
