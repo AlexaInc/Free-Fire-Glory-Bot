@@ -6,3 +6,12 @@ account_bd.lock
 *.log
 .venv/
 garena
+
+# runtime state — never commit (credentials/tokens/device ids)
+accounts.json
+token_cache.json
+users.json
+devices.json
+glory.json
+clan_history.json
+backups/
