@@ -310,3 +310,64 @@ file**, so all-rights-reserved; no code adopted):
 - **Conclusion:** swapping the leader does not lift the wall → the stale-room/stuck-leader hypothesis is REFUTED. The blocking condition is **shared at squad/group scope (or wider)** across all three NA accounts. Client bytes are unchanged from the working state (§15), so the divergence is server-side state reached after match#2's close (18:10:51), with parity's formation (§15 counter-example) as the standing contradiction (residual factor: GS frames / 3-vs-4 squad / match-server difference — unresolved).
 
 **Current state:** squad restored to original 4-account file (guard → squad of 3, banned 613 excluded), process `hazu-bot-live-na-squad3` **PAUSED with 0 invites sent** (anti-spam). Next decisive step identified: extract the client's error legend for gateway codes 40/41/43 and the `{3:2}`/`{3:7}`/`{3:5}` semantics from the decompile (libil2cpp strings + handler code), which should reveal the exact blocking condition and any "leave room" operation.
+
+## 19. Gateway error legend for codes 40/41/43 — client-side proof chain (2026-12-11)
+
+The "next decisive step" from §18 is done for the **40/41/43 toast texts** (the `{3:x}` reply-field semantics remain, see end). Everything below is decoded from the shipping build itself: ELF `libil2cpp.so` (md5 `fff935b8…`) + `global-metadata.dat` (md5 `c8f82af2…`, v31) + `loc_en_idx.*.dec` — no numeric inference.
+
+### 19.1 `loc_en_idx` file format (fully decoded)
+
+```
+hdr 8×u32 = [1, 0x155d9, 0, 0x9f7, 0x9f7, 0x56000, 0x273bb0, 0x30000000]
+[0x20, 0x55780)  = 87,512 packed entries {u24 valueOffset, u8 valueLength}   (value base = hdr[5] = 0x56000)
+[0x56000, EOF)   = value bytes, entries concatenated in order (values continue past hdr[6]=0x273bb0 to ~0x2CA000)
+entry[i] value   = dec[value_base + off : + len]
+```
+Verification: entry0..N offsets are exactly cumulative (off[i]+len[i] == off[i+1]) for the whole run; every slice is clean printable English. Count 87,512 ≈ header count 87,513 (one trailing/empty slot).
+
+### 19.2 Which enum carries gateway codes 40/41/43 (metadata proof)
+
+- Enum **`.ErrCode`** = typeDefinition **1810** (global namespace), fields **9839–9956 (118 members)**; each member is a FieldDefinition whose FieldDefaultValue (table hdr[16], stride 12) stores the constant in the default-value blob (hdr[18]) as **LEB128 + zigzag** (`value = (v>>1) ^ -(v&1)`), ddIdx = byte offset.
+- Decoded constants:
+
+| member | field idx | ddIdx | blob byte | **value** |
+|---|---|---|---|---|
+| `ErrCode_CANNOTJOINSELF` | 9880 | 6848 | 80 | **40** |
+| `ErrCode_CANNOTJOINOTHERREGION` | 9881 | 6849 | 82 | **41** |
+| `ErrCode_PRIVATEGROUP` | 9883 | 6851 | 86 | **43** |
+
+(sanity: `ErrCode_SUSS`=0 at dd6808; `ErrCode_INVITEEALREADYINROOM`=20… values re-derive exactly from the zigzag stream.)
+
+### 19.3 i18n keys (stringLiteral table)
+
+`T_20_A_CANNOTJOINSELF` = literal **24703**, `T_20_A_CANNOTJOINOTHERREGION` = **24702**, `T_20_A_PRIVATEGROUP` = **24718** (32 `T_20_A_*` literals total, indices 24699–24730). Every `T_20_A_` suffix is an error/tip name; the team-toast run maps1:1 onto ErrCode member names.
+
+### 19.4 Toast texts (loc entries)
+
+Entry index ↔ key-suffix correspondence proven by the team-toast run being contiguous **and internally sorted by key suffix** plus ≥15 independent semantic matches (e.g. entry7668 `MAPINVALIDFORSOMEMEMBERS` = "Team has selected a map …(MM20)", entry7669 `NOTGROUPCAPTAIN` = "Only team owner can switch settings", entry7670 `OFFLINE` = "Friend is offline, unable to form team").
+
+| code | enum member | loc entry | **English toast** |
+|---|---|---|---|
+| **40** | `ErrCode_CANNOTJOINSELF` | 7655 | **"Cannot send request to a team which you are already in"** |
+| **41** | `ErrCode_CANNOTJOINOTHERREGION` | 7654 | **"Cannot join team from another region"** |
+| **43** | `ErrCode_PRIVATEGROUP` | 7671 | **"Team is private, unable to receive join requests"** |
+
+Neighbors confirming the ordering (entry: value): 7653 BE_KICKOUT_TIPS "You have been removed from the team by the leader", 7656 CANNOTKICKSELF "You cannot kick yourself out", 7657 CD "Too frequent inputs, please try again later", 7659 CREATEPLAYERFAIL "Join team unsuccessful", 7660 DIFFERENTGROUPS "Already in a team, unable to join other team", 7664 JOINNONEXISTENTGROUP "Team does not exist", 7672 PUBLIC_SWITCH "Team is now public, able to receive join requests from players".
+
+**Operational reading for the wall (§15/§18):** a *private* squad (43) rejects join requests; a member already in the squad (40) cannot be re-invited; cross-region members (41) cannot join. Combined with §15's invite-reply `{3:2}`/`{3:7}`, the blocking condition is consistent with group privacy/region state, not leader state (§18 stands).
+
+### 19.5 Proof chain & the one soft link
+
+PROVEN: (1) code → enum member (§19.2, metadata constants); (2) member name → i18n key `T_20_A_<NAME>` (literal exists, name identity,32/32); (3) key → loc entry (ordering + semantics, §19.4); (4) entry → English text (direct read).
+SOFT LINK (marked, not inferred as fact): the in-code construction `key = "T_20_A_" + ErrCode-name` — no prefix literal and no `mov w0,#<litIdx>` literal-resolver site exists in the ELF (literals in this build are NOT passed as immediates; `0x8821834/0x88218e8` = method-pointer/iFix-proxy lookup keyed by method index or TypeRef token, count = method table). Construction is most likely `enum.ToString()` reflection + config prefix. The three keys exist as literals and the value mapping is proven; only the exact source line of the concatenation was not pinned.
+
+### 19.6 Repro notes / dead ends (do not re-try)
+
+- Default-value blob: ddIdx = **byte offset**, value = **LEB128 zigzag** — plain-int, stride-N, and `dd*stride` reads all give garbage.
+- `loc` keys are NOT plaintext anywhere (grep whole XAPK incl. asset pack = 0 hits); keys are not stored in the `.dec` either (the [0x273bb0,0x2c9bb0) region is more English value text, not an index).
+- No odd (tag5-handle) relative relocs; no `movk w0,#0x4000,lsl#16` handle-form sites (3 hits, none preceded by odd movz) → dump-build slot/handle mechanism does not exist in this ELF.
+- `cmp wN,#40/41/43` tight clusters exist (25) but the checked ones are bounds-check/flag chains, not the toast dispatcher.
+
+### 19.7 Still open
+
+`{3:2}` / `{3:7}` / `{3:5}` invite-reply field semantics (proto decode) — next after this.
