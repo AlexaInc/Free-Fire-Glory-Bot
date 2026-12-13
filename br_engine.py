@@ -4568,6 +4568,40 @@ async def _close_writer_fast(writer):
     except Exception:
         pass
 
+
+def apply_squad_mode_resync(ts, current_mode, uid=None):
+    """Re-read the squad-wide mode (ts['mode_active']) into a worker-local
+    mode binding.
+
+    request_mode_switch() queues ts['mode_pending'], but that flag is
+    consumed by the FIRST worker to start a new match cycle — every other
+    worker (and any worker whose gateway session restarts later, e.g. the
+    session-refresh path) keeps its stale local mode. Observed live
+    2026-12-13: BR_RANKED queued for squad hz1, one member applied it, the
+    leader's restarted session still queueed Normal Clash Squad (mode=15)
+    against a dead queue. Every mode-consuming scope (coordinator,
+    member trigger, match-found path) must re-sync from ts before using
+    its local _mode/_mode_id/_match_mode/_cs_flag.
+
+    Returns (mode, changed). Side effect: when changed and uid is given,
+    that uid's launch profile is updated so later sessions spawn with the
+    squad mode too.
+    """
+    am = str(ts.get('mode_active') or '').upper()
+    cur = str(current_mode or '').upper()
+    if am and am in MATCH_MODES and am != cur:
+        try:
+            if uid:
+                set_account_launch_profile(
+                    uid, mode=am,
+                    player_env=get_account_launch_profile(uid).get(
+                        'env', DEFAULT_ENV))
+        except Exception:
+            pass
+        return am, True
+    return (cur if cur in MATCH_MODES else DEFAULT_MODE), False
+
+
 async def functional_battle_royale(addrs, starter_packet, account_region, client_version, key, iv, account_id='', account_data=None, account_level=2, max_reconnects=10, group_id=None, mode=None, player_env=None):
     ts = _get_team_state(group_id)
     _mode = str(mode or get_account_launch_profile(account_id).get('mode') or DEFAULT_MODE).upper()
@@ -4624,6 +4658,14 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             pass
 
     async def _team_coordinator(my_epoch: int):
+        nonlocal _mode, _mode_id, _match_mode, _cs_flag
+        _m2, _ch = apply_squad_mode_resync(ts, _mode, uid_str)
+        if _ch:
+            _mode = _m2
+            _mode_id, _match_mode, _cs_flag = mode_ids(_mode)
+            print_success(f'[MODE] {uid_str} re-synced squad mode -> '
+                          f'{MATCH_MODES[_mode]["label"]} (mode={_mode_id} '
+                          f'match_mode={_match_mode} cs={_cs_flag})')
         try:
             wait_log_at = time.time()
             while _team_active['flag']:
@@ -4805,6 +4847,13 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             incomplete_since = None
             last_start_sent_at = 0.0
             while _team_active['flag'] and ts.get('epoch') == my_epoch:
+                _m2, _ch = apply_squad_mode_resync(ts, _mode, uid_str)
+                if _ch:
+                    _mode = _m2
+                    _mode_id, _match_mode, _cs_flag = mode_ids(_mode)
+                    print_success(f'[MODE] {uid_str} re-synced squad mode -> '
+                                  f'{MATCH_MODES[_mode]["label"]} (mode={_mode_id} '
+                                  f'match_mode={_match_mode} cs={_cs_flag})')
                 try:
                     if bot_state.is_paused(uid_str):
                         break
@@ -4917,6 +4966,14 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             print_error(f'[SQUAD] coordinator error: {e}')
 
     async def _member_match_trigger(my_epoch: int):
+        nonlocal _mode, _mode_id, _match_mode, _cs_flag
+        _m2, _ch = apply_squad_mode_resync(ts, _mode, uid_str)
+        if _ch:
+            _mode = _m2
+            _mode_id, _match_mode, _cs_flag = mode_ids(_mode)
+            print_success(f'[MODE] {uid_str} re-synced squad mode -> '
+                          f'{MATCH_MODES[_mode]["label"]} (mode={_mode_id} '
+                          f'match_mode={_match_mode} cs={_cs_flag})')
         try:
             await asyncio.sleep(TEAM_READY_DELAY + TEAM_MEMBER_START_DELAY)
             while _team_active['flag'] and ts.get('epoch') == my_epoch:
@@ -4931,6 +4988,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             my_id = current_account_data.get('account_id', uid_str) if current_account_data else uid_str
             last_ready_sent_at = 0.0
             while _team_active['flag'] and ts.get('epoch') == my_epoch:
+                _m2, _ch = apply_squad_mode_resync(ts, _mode, uid_str)
+                if _ch:
+                    _mode = _m2
+                    _mode_id, _match_mode, _cs_flag = mode_ids(_mode)
                 try:
                     if bot_state.is_paused(uid_str):
                         break
@@ -5196,6 +5257,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         no_response_count = 0
                         continue
                     holding_max = MAX_CONCURRENT_MATCHES > 0 and active >= MAX_CONCURRENT_MATCHES
+                    _m2, _ch = apply_squad_mode_resync(ts, _mode, uid_str)
+                    if _ch:
+                        _mode = _m2
+                        _mode_id, _match_mode, _cs_flag = mode_ids(_mode)
                     forming_team = TEAM_MODE and await _team_member_count(ts=ts) < TEAM_SIZE
                     if TEAM_MODE and (not forming_team) and ts.get('searching') and (_search_started_at['t'] is None):
                         _search_started_at['t'] = ts.get('search_started_at') or asyncio.get_running_loop().time()
