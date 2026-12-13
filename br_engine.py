@@ -4600,6 +4600,39 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
                     break
         except Exception:
             pass
+        # Direct content pass for the official formation sequence — runs
+        # BEFORE candidate scanning so a small cmd32 frame (len26) can never
+        # be skipped when candidate decoding comes up empty.
+        try:
+            _cont0 = bytes.fromhex(hex_data[10:]) if len(hex_data) > 10 else b''
+            _cd0 = decode_protobuf_dict_safe(_cont0) if _cont0 else None
+            if isinstance(_cd0, dict) and _cd0:
+                _cv0 = _cd0.get('4')
+                if isinstance(_cv0, dict):
+                    _cv0 = _cv0.get('data')
+                if _cv0 == 32:
+                    _d0 = _cd0.get('5')
+                    if isinstance(_d0, dict):
+                        _d0 = _d0.get('data')
+                    if isinstance(_d0, (bytes, bytearray)):
+                        _d0 = decode_protobuf_dict_safe(bytes(_d0)) or {}
+                    _t0 = _d0.get('1') if isinstance(_d0, dict) else None
+                    if isinstance(_t0, dict):
+                        _t0 = _t0.get('data')
+                    _t0 = str(_t0).strip() if _t0 is not None else ''
+                    _f10v = _cd0.get('1')
+                    if isinstance(_f10v, dict):
+                        _f10v = _f10v.get('data')
+                    if (_t0 and _t0.isdigit() and len(_t0) >= 5
+                            and _t0 != str(_f10v or '')):
+                        async with ts['lock']:
+                            _prev0 = ts.get('team_code')
+                            ts['team_code'] = _t0
+                            ts['team_code_ready'] = True
+                        if _prev0 != _t0:
+                            print_info(f'[SQUAD] team code from cmd32: {_t0}')
+        except Exception as _ed0:
+            print_warning(f'[SQUAD] cmd32 direct decode: {_ed0}')
         candidates = []
         for off in [10, 8, 6, 12, 14, 4, 16, 0, 20, 2]:
             if off >= len(hex_data) or len(hex_data) - off < 4:
@@ -4657,6 +4690,69 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
                     if isinstance(vv, dict) and 'data' in vv:
                         return vv['data']
             return v
+        # ── Official squad-formation sequence (ref skilluse.py1860-1899 /
+        # br_engine.py4340-4362): on cmd1 (create reply) the CREATING side
+        # sends op31(gid=f5.1) exactly once; cmd32 carries the joinable team
+        # code (f1) and is AUTHORITATIVE over the f11 room-display value —
+        # joining with the f11 value alone returns
+        # ErrCode_GROUPSECRETCODENOTMATCH (len15 {3:50}) live 2026-12-13.
+        try:
+            _cmdv = _g(dec, '4')
+            if _cmdv == 32:
+                _d5 = _g(dec, '5')
+                # _g() unwraps {'type','data'} to raw nested bytes — decode
+                # the nested message to reach f5.1 = the joinable code
+                # (live frame: 0a0732363432383432 -> {"1": "2642842"}).
+                if isinstance(_d5, (bytes, bytearray)):
+                    try:
+                        _d5 = decode_protobuf_dict_safe(bytes(_d5)) or {}
+                    except Exception:
+                        _d5 = {}
+                _t32 = _d5.get('1') if isinstance(_d5, dict) else None
+                if isinstance(_t32, dict):
+                    _t32 = _t32.get('data')
+                _t32 = str(_t32).strip() if _t32 is not None else ''
+                # sanity: never accept the owner uid standing in f1 (root)
+                if (not _t32 or not _t32.isdigit() or len(_t32) < 5
+                        or _t32 == str(_g(dec, '1') or '')):
+                    _t32 = ''
+                if not _t32:
+                    _t32 = str(dec.get('1') or '').strip()
+                    if _t32 == str(_g(dec, '1') or ''):
+                        _t32 = ''
+                if _t32 and _t32.isdigit() and len(_t32) >= 5:
+                    async with ts['lock']:
+                        ts['team_code'] = _t32
+                        ts['team_code_ready'] = True
+                    print_info(f'[SQUAD] team code from cmd32: {_t32}')
+            elif _cmdv == 1:
+                async with ts['lock']:
+                    _do31 = (ts.get('leader_uid') == uid_str) and not ts.get('op31_sent')
+                if _do31:
+                    _gid31 = None
+                    _d51 = _g(dec, '5')
+                    if isinstance(_d51, dict):
+                        _gid31 = _d51.get('1')
+                    if isinstance(_gid31, dict):
+                        _gid31 = _gid31.get('data')
+                    try:
+                        _gid31 = int(_gid31)
+                    except Exception:
+                        _gid31 = int(str(uid_str))
+                    _reg31 = str((current_account_data or {}).get('region') or 'BD').upper()
+                    _p31 = create_packet(
+                        create_proto({1: 31, 2: {1: _gid31}}).hex(),
+                        _sq_prefix('05', _reg31),
+                        current_key, current_iv)
+                    if writer and not writer.is_closing():
+                        writer.write(_p31)
+                        await writer.drain()
+                        async with ts['lock']:
+                            ts['op31_sent'] = True
+                        print_info(f'[SQUAD] op31 sent (gid={_gid31}) — official post-create step')
+        except Exception as _e31:
+            if DEBUG_TEAM_PACKETS:
+                print_warning(f'[SQUAD] op31/cmd32: {_e31}')
         async with ts['members_lock']:
             confirmed_in_team = uid_str in ts.get('confirmed_members', set())
 
@@ -4998,6 +5094,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             if not _reuse_team:
                 try:
                     pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version, mode=_mode_id, match_mode=_match_mode)
+                    # new room -> the official post-create op31 must fire for
+                    # THIS create (ref: sent once per cmd1 reply)
+                    async with ts['lock']:
+                        ts['op31_sent'] = False
                     if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                         _writer_ref['w'].write(pkt)
                         await _writer_ref['w'].drain()
@@ -5322,49 +5422,38 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         continue
                     if await _team_member_count(ts=ts) < TEAM_SIZE:
                         last_ready_sent_at = 0.0
-                        # Invite-free join: the reference forms every squad
-                        # by having slaves join the leader's TEAM CODE
-                        # directly (skilluse br_join_team_pkt) — a different
-                        # server op than invites, which the gateway may be
-                        # dropping (field 2026-12-13: invite pushes stopped
-                        # after the match while create/heartbeat kept working).
+                        # Ref-exact slave join (skilluse.py1942-1946): wait
+                        # for cmd32 (team_code_ready), then br_join_team_pkt
+                        # x3 at 0.8s spacing. NO accept op — the reference
+                        # never sends one, and a blind accept without a
+                        # pending invite is rejected live as len34
+                        # {4:102,5:{1:71,"Abnormal Data"}} (2026-12-13).
                         try:
+                            async with ts['lock']:
+                                _ready_j = ts.get('team_code_ready')
                             _tc_j = ts.get('team_code')
-                            _gid_j = ts.get('group_id')
-                            _ldr_j = ts.get('leader_uid')
                             async with ts['members_lock']:
                                 _in_j = uid_str in ts.get('confirmed_members', set()) \
                                     or uid_str in ts.get('members', set())
-                            if not _in_j and (_tc_j or (_gid_j and _ldr_j)):
-                                _now_j = time.time()
-                                if (_now_j - _jc_state['t'] >= 3.0
-                                        and _jc_state['n'] < 6
-                                        and _writer_ref['w']
-                                        and not _writer_ref['w'].is_closing()):
-                                    _sent_j = []
-                                    if _gid_j and _ldr_j:
-                                        # NA-proven packet shape: the same
-                                        # accept that worked at 16:42, fired
-                                        # invite-free with leader+group_id
-                                        _pkt_a = accept_team_invite(
-                                            int(_ldr_j), _gid_j, current_key,
-                                            current_iv, region=account_region,
-                                            game_version=str(client_version or '1.132.21'))
-                                        _writer_ref['w'].write(_pkt_a)
-                                        _sent_j.append('accept')
-                                    if _tc_j:
-                                        _pkt_j = join_team_by_code(
-                                            _tc_j, current_key, current_iv,
-                                            region=account_region,
-                                            game_version=str(client_version or '1.132.21'))
-                                        _writer_ref['w'].write(_pkt_j)
-                                        _sent_j.append('code')
+                            _now_j = time.time()
+                            if ((not _in_j) and _ready_j and _tc_j
+                                    and (_now_j - _jc_state['t'] >= 6.0)
+                                    and _jc_state['n'] < 6
+                                    and _writer_ref['w']
+                                    and not _writer_ref['w'].is_closing()):
+                                for _k in range(3):
+                                    _writer_ref['w'].write(join_team_by_code(
+                                        _tc_j, current_key, current_iv,
+                                        region=account_region,
+                                        game_version=str(client_version or '1.132.21')))
                                     await _writer_ref['w'].drain()
-                                    _jc_state['t'] = _now_j
-                                    _jc_state['n'] += 1
-                                    print_info(f'[SQUAD] {uid_str} join-by-code '
-                                              f'{"+".join(_sent_j)} '
-                                              f'(attempt {_jc_state["n"]}/6)')
+                                    if _k < 2:
+                                        await asyncio.sleep(0.8)
+                                _jc_state['t'] = _now_j
+                                _jc_state['n'] += 1
+                                print_info(f'[SQUAD] {uid_str} join-by-code x3 '
+                                          f'(ref attempt {_jc_state["n"]}/6, '
+                                          f'code={_tc_j})')
                         except Exception as _ej:
                             print_warning(f'[SQUAD] join-by-code err: {_ej}')
                         await asyncio.sleep(0.25)
@@ -5688,7 +5777,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     pl = len(data)
                     no_response_count = 0
                     if FRAME_LOG:
-                        print_info(f'[FRAME-IN {uid_str}] len={pl} hex={hex_data[:160]}')
+                        print_info(f'[FRAME-IN {uid_str}] len={pl} hex={hex_data}')
                     if DEBUG_TEAM_PACKETS and (not hex_data.startswith('0300')) and (not hex_data.startswith('0600')):
                         print_info(f'[RAW-IN {uid_str}] len={pl} prefix={hex_data[:24]}')
                     if hex_data.startswith('0600') and pl > 20:

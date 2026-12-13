@@ -61,7 +61,10 @@ check("roster fallback code scan", "1000000 <= _v <= 9999999" in src)
 check("team code visibility", "team code acquired from frame" in src)
 check("code source instrumented", "_tcsrc" in src)
 check("group_id persisted", "group_id acquired from frame" in src)
-check("invite-free accept path", "_sent_j.append('accept')" in src)
+check("invite-free accept path REMOVED (ref sends no accept)",
+      "_sent_j.append('accept')" not in src
+      and "join-by-code x3" in src
+      and "team_code_ready" in src)
 
 if callable(getattr(E, "join_team_by_code", None)):
     from Crypto.Cipher import AES as _AES
