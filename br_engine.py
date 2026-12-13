@@ -3500,10 +3500,14 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             return
         _waited += 0.5
     pos = list(state.server_pos) if state.server_pos else (
-        # CS: reference starts at a real map coordinate (skilluse.py
-        # `state.my_pos = (128749, 15456, 590657)`); (0,0,0) is outside
-        # the playable area and the server drops such sessions.
-        [128749.0, 15456.0, 590657.0] if cs_sm is not None else [0.0, 0.0, 0.0])
+        # Reference map coordinate for BOTH CS and BR (skilluse.py
+        # `state.my_pos = (128749, 15456, 590657)`; REF brief §2.5
+        # "movement starts before join with the reference map position").
+        # (0,0,0) is outside the playable area and the server drops such
+        # sessions — live BR evidence 2026-12-13 squad hz1: bootstrap
+        # cmd-2001 @ (0,0,0) got no own-state echo ever, loading_end
+        # retried for minutes while the server never spawned the player.
+        [128749.0, 15456.0, 590657.0])
     if state.slot is None:
         state.slot = 0
     seen_seq = state.server_update_seq

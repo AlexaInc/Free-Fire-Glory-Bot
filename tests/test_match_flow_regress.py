@@ -82,6 +82,14 @@ def test_bootstrap_movement():
     src = (ROOT / 'br_engine.py').read_text(encoding='utf-8')
     check('bootstrap flag exists', 'state.bootstrap = True' in src)
     check('bootstrap is warned about', 'bootstrap movement so the player is not dropped' in src)
+    # 2026-12-13 live BR evidence (squad hz1): the non-CS fallback was
+    # (0,0,0) — outside the playable area, server never spawned the
+    # player, own-state never came, loading_end retried for minutes.
+    check('BR bootstrap no longer falls back to (0,0,0) — server drops those',
+          'else [0.0, 0.0, 0.0]' not in src)
+    check('bootstrap uses reference map position for both modes',
+          '[128749.0, 15456.0, 590657.0])' in src
+          and src.count('[128749.0, 15456.0, 590657.0]') >= 1)
 
     async def run():
         state = E.MoveState()
