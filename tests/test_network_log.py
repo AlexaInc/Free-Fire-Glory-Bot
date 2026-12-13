@@ -13,6 +13,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import br_engine  # noqa: E402
+import guest_generator as _gg  # noqa: E402
+# RCA §23: cold-config path does a bounded ver.php fetch — never in tests
+_gg.fetch_version_config = lambda *a, **k: None
 
 PASS = 0
 FAIL = 0
@@ -61,17 +64,19 @@ def t_send_and_throttle():
     br_engine._NLE_LOGGED.clear()
     try:
         ok = _run(br_engine.network_log_event(
-            "8557910196", "https://clientbp.ggblueshark.com/", "JWT.TOK"))
+            "8557910196", "https://clientbp.ggblueshark.com/", "JWT.TOK",
+            region="BD"))
         check("first call sent + HTTP200 -> True", ok is True)
         check("two POSTs (NetworkLogEvent + LogEvent)",
               len(stub.calls) == 2, len(stub.calls))
         c = stub.calls[0]
-        check("URL is cluster /NetworkLogEvent",
-              c["url"] == "https://clientbp.ggblueshark.com/NetworkLogEvent",
+        check("URL is dedicated network_log host /NetworkLogEvent "
+              "(RCA §23: server_url/loginbp never used)",
+              c["url"] == "https://bdnetwork.ggblueshark.com/NetworkLogEvent",
               c["url"])
-        check("second path is cluster /LogEvent",
+        check("second path is dedicated /LogEvent",
               stub.calls[1]["url"] ==
-              "https://clientbp.ggblueshark.com/LogEvent",
+              "https://bdnetwork.ggblueshark.com/LogEvent",
               stub.calls[1]["url"])
         check("Bearer JWT header", c["headers"].get("Authorization")
               == "Bearer JWT.TOK", c["headers"].get("Authorization"))
@@ -90,19 +95,20 @@ def t_send_and_throttle():
         check("JSON body (edge-accepted schema: event_type str, "
               "event_payload str)",
               isinstance(body, bytes) and body.startswith(b"{")
-              and json.loads(body.decode())["event_type"] == "NONE"
+              and json.loads(body.decode())["event_type"] == "EventType_NONE"
               and isinstance(json.loads(body.decode())["event_payload"],
                              str),
               body[:80] if body is not None else None)
         # second call inside the60s window is throttled
         ok2 = _run(br_engine.network_log_event(
-            "8557910196", "https://clientbp.ggblueshark.com/", "JWT.TOK"))
+            "8557910196", "https://clientbp.ggblueshark.com/", "JWT.TOK",
+            region="BD"))
         check("throttled inside window", ok2 is False
               and len(stub.calls) == 2, len(stub.calls))
         # force bypasses the throttle
         ok3 = _run(br_engine.network_log_event(
             "8557910196", "https://clientbp.ggblueshark.com/", "JWT.TOK",
-            force=True))
+            region="BD", force=True))
         check("force bypasses throttle", ok3 is True
               and len(stub.calls) == 4, len(stub.calls))
         # missing args -> no request
@@ -148,8 +154,9 @@ def t_error_tolerance():
 
 
 def t_dual_target_sg():
-    """SG sessions must try the dedicated sgnetwork host AND the
-    cluster host (live evidence: cluster-only -> HTTP404)."""
+    """SG sessions use ONLY the dedicated sgnetwork host x both paths
+    (RCA §23: official URL = config NetworkLogServerAddr; server_url
+    cluster candidates removed after live loginbp/cluster 404s)."""
     old_client = br_engine.client
     old_last = dict(br_engine._NLE_LAST)
     old_logged = set(br_engine._NLE_LOGGED)
@@ -162,15 +169,15 @@ def t_dual_target_sg():
             "u9", "https://clientbp.ggblueshark.com/", "JWT",
             region="SG", force=True))
         urls = [c["url"] for c in stub.calls]
-        check("two candidate hosts x two paths", len(urls) == 4, urls)
-        check("dedicated sgnetwork host first (both paths)",
-              urls[:2] == ["https://sgnetwork.ggblueshark.com/NetworkLogEvent",
-                           "https://sgnetwork.ggblueshark.com/LogEvent"],
-              urls[:2])
-        check("cluster host next (both paths)",
-              urls[2:4] ==
-              ["https://clientbp.ggblueshark.com/NetworkLogEvent",
-               "https://clientbp.ggblueshark.com/LogEvent"], urls[2:4])
+        check("one host x two paths (server_url ignored)",
+              len(urls) == 2, urls)
+        check("dedicated sgnetwork host (both paths)",
+              urls == ["https://sgnetwork.ggblueshark.com/NetworkLogEvent",
+                       "https://sgnetwork.ggblueshark.com/LogEvent"],
+              urls)
+        check("cluster/loginbp never contacted",
+              all("clientbp" not in u and "loginbp" not in u for u in urls),
+              urls)
         check("all-404 -> False (no raise)", ok is False)
         # config side-channel overrides the pattern when present
         import guest_generator as _gg
@@ -180,7 +187,7 @@ def t_dual_target_sg():
         _run(br_engine.network_log_event(
             "u9", "https://clientbp.ggblueshark.com/", "JWT",
             region="SG", force=True))
-        urls2 = [c["url"] for c in stub.calls][4:]
+        urls2 = [c["url"] for c in stub.calls][2:]
         check("config network_log_server wins",
               urls2 and urls2[0] ==
               "https://custom.example.net/NetworkLogEvent", urls2[:1])

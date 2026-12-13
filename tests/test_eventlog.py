@@ -18,6 +18,9 @@ import asyncio
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import br_engine as E  # noqa: E402
+import guest_generator as _gg  # noqa: E402
+# RCA §23: cold-config path does a bounded ver.php fetch — never in tests
+_gg.fetch_version_config = lambda *a, **k: None
 from Crypto.Cipher import AES  # noqa: E402
 
 passed = failed = 0
@@ -52,14 +55,16 @@ import json as _json
 
 b0 = E._nle_body()
 check('body_default_exact',
-      b0 == b'{"event_type":"NONE","event_payload":"{}"}', repr(b0))
+      b0 == b'{"event_type":"EventType_NONE","event_payload":"{}"}',
+      repr(b0))
 _d0 = _json.loads(b0)
 check('body_field_types',
       isinstance(_d0.get('event_type'), str)
       and isinstance(_d0.get('event_payload'), str), repr(_d0))
 b2 = E._nle_body(E.EVENT_TYPE_ENUM['WEAPON'], b'{"a":1}')
 check('body_weapon_payload',
-      b2 == b'{"event_type":"WEAPON","event_payload":"{\\"a\\":1}"}',
+      b2 == b'{"event_type":"EventType_WEAPON",'
+            b'"event_payload":"{\\"a\\":1}"}',
       repr(b2))
 check('body_is_json_not_aes',
       len(b0) % 16 != 0 and b0.startswith(b'{'), len(b0))

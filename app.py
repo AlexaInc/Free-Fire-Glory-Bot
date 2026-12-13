@@ -718,6 +718,26 @@ def _update_team_file_mode(group_id: str, mode: str) -> bool:
     return True
 
 
+def load_accounts() -> list:
+    """All registered accounts from accounts.json (runtime file, never committed).
+
+    api_account_restart referenced this helper before it existed (NameError
+    on every call) — it resolves the password/uid for a worker relaunch.
+    """
+    if not os.path.exists(ACCOUNTS_FILE):
+        return []
+    try:
+        with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return [v for v in data.values() if isinstance(v, dict)]
+    return []
+
+
 def load_all_team_files() -> list:
     global _teams_memo, _teams_memo_time
     now = time.time()

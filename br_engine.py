@@ -270,6 +270,15 @@ TEAM_PEER_WAIT_TIMEOUT = 10.0
 TEAM_CREATE_WAIT = 0.2
 TEAM_INVITE_CYCLE_WAIT = 0.2
 TEAM_INVITE_MAX_TIME = 30.0
+# Anti-storm (field log 2026-12-13 16:52-17:52): once the invite path is
+# dead the old loop fired ~96 invite packets + a full squad relogin every
+# ~31s for an hour — the server then drops ALL invite ops from the gateway
+# silently (no len-15 ack, no push to the target), which also poisoned the
+# next fresh squad. Cap the invite packets per form attempt and space the
+# auto-rebuilds exponentially instead.
+TEAM_INVITE_OPS_BUDGET = 12
+SQUAD_RESTART_BACKOFF_BASE = 60.0
+SQUAD_RESTART_BACKOFF_MAX = 600.0
 TEAM_HEARTBEAT_INTERVAL = 0.8
 TEAM_IDLE_ITERS_TEAM = 340
 TEAM_MEMBER_START_DELAY = 0.15
@@ -823,6 +832,35 @@ async def _dec_match(uid):
         if uid in _match_counters and _match_counters[uid] > 0:
             _match_counters[uid] -= 1
         return _match_counters.get(uid, 0)
+
+def cs_should_reuse_team(cs_flag, alive, persist_code, attempts) -> bool:
+    """True when the squad should re-queue on its intact CS team.
+
+    CS teams persist across matches server-side (the cmd4 close does not
+    disband them), so the invite-based re-form is a no-op after a CS
+    match — field evidence16:52-17:10: cycles #1..#32 with0 accepts.
+    BR (cs_flag False) never reuses — BR matches dissolve the team and
+    the proven re-form path must stay untouched.
+    The attempts cap is the escape hatch: two consecutive reuses without
+    an intervening match (MATCH FOUND resets the cap) fall through to a
+    full form, so a genuinely dead team cannot loop forever.
+    """
+    return bool(cs_flag and alive and persist_code and int(attempts or 0) < 2)
+
+def squad_restart_backoff(failed_forms) -> float:
+    """Seconds to wait before auto-rebuilding after failed form #n.
+
+    First failure waits SQUAD_RESTART_BACKOFF_BASE, each consecutive
+    failure doubles it up to SQUAD_RESTART_BACKOFF_MAX. A form that
+    reaches TEAM_SIZE resets the ladder (failed_forms -> 0).
+    """
+    try:
+        n = int(failed_forms or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n < 0:
+        n = 0
+    return min(SQUAD_RESTART_BACKOFF_BASE * (2 ** n), SQUAD_RESTART_BACKOFF_MAX)
 
 async def _get_match_count(uid):
     async with _match_counter_lock:
@@ -1579,6 +1617,46 @@ def accept_team_invite(target_uid, group_id, key, iv, region='BD', game_version=
     fields = {1: 4, 2: {1: int(target_uid), 3: int(target_uid), 4: bytes.fromhex('0107090a0b120f19202729'), 8: 1, 9: {1: '08FBA33B0522052002041B0222220007000C00010004000547E265AE1080779546762514110104076fa2e8770e748c3f6a68ed75000000ff08080500cacfa16d', 2: 235, 3: {14: 80, 11: 86}, 4: '{Y\\R', 6: 13, 7: {2: 4}, 8: str(game_version or '1.132.21'), 9: 2, 10: 1, 11: '0362625351'}, 10: str(group_id), 11: {'1': 'IDC3', '2': 107, '3': reg}, 13: 'en', 16: '374f5219', 20: {1: 21}, 23: 'a_6534489873065906362', 24: 'https://dl-sg-production.freefiremobile.com/', 27: {1: 2, 2: 4}}}
     return create_packet(create_proto(fields).hex(), _sq_prefix('05', region), key, iv)
 
+# ── Join squad by TEAM CODE — reference homer_player/skilluse.py
+# br_join_team_pkt, ported verbatim (op4 + code field + the reference's
+# profile blobs). The reference forms EVERY squad this way for its slaves
+# (no invites). Needed when the server stops pushing invite frames: field
+# 2026-12-13 — invite ops were acked (len15) at 16:42, then silently
+# ignored from 16:52 onward for every sender, including clean accounts.
+_C_S1 = "0200044B122D3B02010000000000000000000000000000E3172CED00"
+_C_14_1 = b"\x32" + bytes([len(_C_S1)]) + _C_S1.encode() + b"\x30\x30" * 3
+_C_14_3 = bytes.fromhex(
+    "7e585c521207074f5d030c5c545104570455070f0a555a085201095701025b560601545606010f07100802487d5c4043481e07"
+    "1f081a1709034c0757787500566b45627e7a6548407565577a700e7708627a047e7e041005447b5d655070547e437c607f7656"
+    "5675704e5877525b5a5b515662410a105f5c5a4c1e637f1c7147430b4f6c557778605b67416b50635850500056575e005a7606"
+    "057005067e0c15060045455e56447a665a6672694b5046524b057b79427c715560577b575f0a120e4b470e631b536262186b0f"
+    "73406359475343795c481d7918564b47790c13054d1d714b5d75451740515f7e586d414e40595a03000e654e0741507a091b08"
+    "4c6668777b1c4c676517505d6e7a4c4e7d7c791f5269057f42440207041005004d7e5c5977037d4a631f560255026b7a647e6b"
+    "0007015503746353500e1a0048701a0153626506774f18065e0558610457421856007313771b60010b140745554d7f50477d68"
+    "770662600646696876026242541c4a49037f74750a1204074f487402135059457f517b415266604a434506064e79004c5a7b4f"
+    "700d14044a58454a5a7c5e5f5b764354425e1267735041537d6041180a6d694305")
+_C_14_7 = bytes.fromhex("1d02474b420204030506171d677c716374687d5f557051565753")
+_C_14_11 = b"\x03" + (
+    "bbSQ69i8H3F5AdV2KyoVlWj2cgPtsEL3Pi8QcWkc/NJiGxtxXsmeZDDwFPKPbvd56sULGeaD3qha9S6hKIkIb3oXVAAFErlI76uU2p2AqNdJyaucxz1ba5ecHPCBohQR6E5Y1UzpsgpxutURpI8pbqY0tCpeL1bOT+F5UaysgFmTeoIalHxxEYPQx7OVJHElCV5el0vpIs98JSA3nB8FWin6ckz5Fd0sG4n2g0B7OUOvcreqilCT737xI24wPxLdidSr1AJ2MK0/m3ugV1iqzPXhttKyvfmMNVY8DoXBBUcYt3vpK7mgbnietrOqJIbJC3O4ygX6IWl/hkp+ngsjfeOZSornpzFnxM/kkqZgZjVOweXe61FRU6JsGSeTeY63kqA/mbCPfdwodSYJE2hXfVJofxRG1644gFPYRkCPUjJazd2l9WAh9kd86kYbjphbxwz55ciWvZ3sDJR11W96ezyxJPhJPD8FQoQVmno6BP4e7QI1xe+h35bkS1epZq6K6xUP5YtHFvqbhARMNQKUYYzXQWRFMNL1JgAeMJNO0+eCPL57+RXzRKtlgM/rVsIWhNw8Oo9SdP+7wsGrMK+HIOJaF1apAXNRQ9mCqxI="
+).encode()
+
+
+def join_team_by_code(code, key, iv, region='BD', game_version='1.132.21'):
+    """Join an existing squad by its team code (ref br_join_team_pkt)."""
+    reg = str(region or 'BD').upper()
+    field9 = {1: _C_14_1, 2: 40, 3: _C_14_3, 4: "w\\Z]", 6: 12, 7: _C_14_7,
+              8: game_version or '1.132.21', 9: 6, 10: 2, 11: _C_14_11}
+    fields = {1: 4, 2: {
+        4: bytes.fromhex("01090a0b121619201d2729"),
+        5: str(code), 6: 6, 8: 1, 9: field9,
+        11: [{1: "IDC1", 2: 99, 3: reg}, {1: "IDC2", 2: 136, 3: reg}],
+        13: "en", 16: bytes.fromhex("374f521955"),
+        20: [{1: 3, 2: 360}, {1: 4, 2: 391}, {1: 5, 2: 156},
+             {1: 29, 2: 204}, {1: 22, 2: 118}, {1: 14, 2: 139}, {1: 21}],
+        27: {1: 2, 2: 4}}}
+    return create_packet(create_proto(fields).hex(), _sq_prefix('05', reg), key, iv)
+
+
 def start_match_team(account_id, key, iv, region='BD', mode=1, match_mode=1):
     cmd = _sq_prefix('05', region)
     reg = str(region).upper() if region else 'BD'
@@ -1871,10 +1949,16 @@ _NLE_HOSTS_VERIFIED = ('SG', 'BD', 'IND', 'ID')
 def _network_log_hosts(region, server_url) -> list:
     """Candidate data-upload bases, best first: the dedicated per-
     region network_log_server from the live version config (pattern
-    fallback for verified regions), then the cluster server_url.
-    Live evidence: {server_url}/NetworkLogEvent alone returned HTTP404
-    (the cluster host does not serve it), so both are tried and each
-    status is logged once per session to converge on the working one."""
+    fallback for any region when config is cold).
+
+    Official-client rule (RCA §23, CONFIRMED §21.2): the upload URL is
+    `config.NetworkLogServerAddr + Enum.ToString()` — the official client
+    NEVER POSTs NetworkLogEvent/LogEvent to the loginbp auth host or the
+    game-cluster server_url. The old server_url fallback produced real
+    loginbp…/NetworkLogEvent 404s in live logs (requests the official
+    client does not make to the auth endpoint) and is removed.
+    server_url stays in the signature for call-site compatibility and
+    the failure cache only."""
     hosts = []
     region = str(region or '').upper()
     nls = ''
@@ -1884,17 +1968,20 @@ def _network_log_hosts(region, server_url) -> list:
                   .get(region, {}).get('network_log_server') or '')
     except Exception:
         nls = ''
-    if not nls and region in _NLE_HOSTS_VERIFIED:
+    if not nls:
+        # config cold: bounded fetch (same benign GET the login flow uses)
+        try:
+            import guest_generator as _gg
+            _gg.fetch_version_config(region)
+            nls = str((getattr(_gg, '_EXTRA_CONFIG', {}) or {})
+                      .get(region, {}).get('network_log_server') or '')
+        except Exception:
+            nls = ''
+    if not nls and region:
         nls = f'https://{region.lower()}network.ggblueshark.com/'
     if nls:
         hosts.append(str(nls).rstrip('/'))
-    if server_url:
-        hosts.append(str(server_url).rstrip('/'))
-    out = []
-    for h in hosts:
-        if h and h not in out:
-            out.append(h)
-    return out
+    return hosts
 
 
 _NLE_REL_CACHE: dict = {}
@@ -1935,17 +2022,26 @@ def _nle_release(region) -> str:
 
 
 # HTTP_EventLogReq field numbers + EventType enum — RE'd from the APK's
-# global-metadata (2026-12-12): fields are {1: event_type,
-# 2: event_payload} CONFIRMED contractless (NO ProtoMember attributes
+# global-metadata (2026-12-12): fields are {1: event_type, 2: event_payload}
+# CONFIRMED contractless (NO ProtoMember attributes
 # exist on any field in the build — protobuf-net falls back to
 # declaration order), and event_type's enum is typedef6595 'EventType',
 # a byte enum whose values read from fieldDefaultValues (stride-verified):
 #   NONE=0  WEAPON=2  MAP=4  SUP=6  MOV=8  EVE=10
-# The previous wire value (1) was NOT a valid member. The per-sender
-# method -> enum-value mapping inside the client code is still UNKNOWN;
-# NONE is the honest default (no fabricated category).
+# Ban-RCA §23 (2026-12-13): the event REQUEST body on this channel is
+# JSON (reqDataType=2 / LitJson path — live-probed: protobuf bytes get
+# HTTP400 'invalid request body', the JSON shape gets 200), event_type
+# is a STRING field (disasm: reference store into HTTP_EventLogReq+0x10),
+# and the official vocabulary = EventLogger EVENT_TYPE_* constants
+# ("EventTypeProtocolStats", ...) plus the enum member names
+# ("EventType_NONE"). NONE (bare) appears in no official vocabulary —
+# the enum member name is the honest none-category token.
 EVENT_TYPE_ENUM = {'NONE': 0, 'WEAPON': 2, 'MAP': 4, 'SUP': 6,
                    'MOV': 8, 'EVE': 10}
+EVENT_TYPE_MEMBER_NAME = {'NONE': 'EventType_NONE', 'WEAPON': 'EventType_WEAPON',
+                          'MAP': 'EventType_MAP', 'SUP': 'EventType_SUP',
+                          'MOV': 'EventType_MOV', 'EVE': 'EventType_EVE'}
+DEFAULT_EVENT_TYPE = 'EventType_NONE'
 _NLE_FAILED: list = []
 _NLE_FAILED_MAX = 200
 
@@ -1960,23 +2056,34 @@ def _nle_cache_failure(key, server_url, jwt, region, event_type, payload):
 
 def _nle_body(event_type=None, payload=b'{}') -> bytes:
     """NLE request body in the schema the EDGE ACCEPTS (live-probed
-    2026-12-13, report §21.7): a JSON object with event_type as the
-    enum NAME string and event_payload as a JSON string.  The edge
-    rejects protobuf and AES envelopes, numeric event_type, and
-    object-valued event_payload with HTTP400 'invalid request body';
-    only a well-formed ReleaseVersion header + this JSON shape returns
-    HTTP200.  event_type values map through EVENT_TYPE_ENUM (metadata-
-    derived); unknown values fall back to NONE (no fabricated category)."""
-    name = 'NONE'
+    2026-12-13, report §21.7/§22, re-confirmed §23): a JSON object with
+    event_type as a STRING and event_payload as a JSON-text string —
+    the official reqDataType=2 (LitJson) serialization of
+    HTTP_EventLogReq; protobuf/AES bodies get HTTP400 'invalid request
+    body' and numeric event_type is rejected.
+
+    event_type handling (RCA §23):
+      None            -> DEFAULT_EVENT_TYPE ('EventType_NONE', the
+                         typedef6595 enum member name — honest
+                         none-category, no fabricated occurrence);
+      str             -> passed through unchanged (official EventLogger
+                         EVENT_TYPE_* constants, e.g.
+                         'EventTypeProtocolStats');
+      int/numeric str -> mapped through EVENT_TYPE_ENUM to the official
+                         member name (legacy retry-cache values).
+    """
+    name = DEFAULT_EVENT_TYPE
     if event_type is not None:
-        try:
-            ival = int(event_type)
-            for k, v in EVENT_TYPE_ENUM.items():
-                if v == ival:
-                    name = k
-                    break
-        except Exception:
-            name = 'NONE'
+        if isinstance(event_type, str) and event_type.strip():
+            name = event_type.strip()
+        else:
+            try:
+                ival = int(event_type)
+                name = EVENT_TYPE_MEMBER_NAME.get(
+                    next((k for k, v in EVENT_TYPE_ENUM.items() if v == ival),
+                         'NONE'), DEFAULT_EVENT_TYPE)
+            except Exception:
+                name = DEFAULT_EVENT_TYPE
     if isinstance(payload, (bytes, bytearray)):
         try:
             ptxt = bytes(payload).decode('utf-8')
@@ -4025,7 +4132,13 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                     # Reference cast sequence (skilluse.py): four frames,
                     # msg_key 0x6B, so=0 (unreliable), oid=None, same body:
                     #   1412, 1414, 248 (CMD_USE_ACTIVE_SKILL), 250.
-                    # A lone reliable msg_key=248 frame was never acked.
+                    # PLUS the transport the server actually accepts:
+                    # ff_match.use_skill sends the same homer body ONLY as
+                    # a RELIABLE cmd248 (so=2, random oid100..60000) —
+                    # ref br_engine._send_homer_skill_packets does the
+                    # quad + reliable pair. pid-first so=0 bodies are
+                    # server-dropped (ff_udp.py:1620 / game.py:586);
+                    # field run16:42 saw42 so=0 casts and0 acks.
                     nr = _sync_layouts_from_mask(match_code)[1]
                     nr_s = ''.join(str(c) for c in nr)
                     for _sk_cmd in (1412, 1414, 248, 250):
@@ -4034,9 +4147,20 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                         if transport is None:
                             continue
                         transport.sendto(pkt, (rip, port))
+                    try:
+                        import random as _rnd
+                        _ru = _sync_layouts_from_mask(match_code)[0]
+                        _ru_s = ''.join(str(c) for c in _ru)
+                        _r_pkt = _sync_build_packet(0x6B, _ru_s, 2, 248,
+                                                    _rnd.randint(100, 60000), 1,
+                                                    content, udp_key_bytes)
+                        if transport is not None:
+                            transport.sendto(_r_pkt, (rip, port))
+                    except Exception:
+                        pass
                     cs_sm.on_request_sent()
                     print_info(f'[CS-SKILL] #{match_index} round={d.round_no} '
-                               f'pos=({x},{y},{z}) seq=1412/1414/248/250')
+                               f'pos=({x},{y},{z}) seq=1412/1414/248/250+r248')
                 except Exception as e:
                     if DEBUG_TEAM_PACKETS:
                         print_warning(f'[CS-SKILL] {e}')
@@ -4177,6 +4301,9 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
                 asyncio.ensure_future(network_log_event(
                     account_id, _ls.get('server_url'), auth_token,
                     region=_ls.get('region', ''), force=True,
+                    # official EventLogger constant for real protocol
+                    # statistics (EVENT_TYPE_PROTOCOL_STATS, RCA §23)
+                    event_type='EventTypeProtocolStats',
                     payload=json.dumps({
                         'evt': 'protocol_stats',
                         'room': str(match_code),
@@ -4392,6 +4519,7 @@ def _raw_fields_multi(data: bytes) -> dict:
 
 def _parse_team_roster(inner: bytes):
     team_code = None
+    code_src = None
     uids = set()
     try:
         top = _raw_fields_multi(inner)
@@ -4417,6 +4545,24 @@ def _parse_team_roster(inner: bytes):
                     s = bytes(code_b).decode('utf-8', 'ignore').strip()
                     if s.isdigit() and len(s) == 7:
                         team_code = s
+                        code_src = 'f11'
+            if team_code is None:
+                # fallback: the code may sit in any nested field as a
+                # 7-digit string or varint (ref cmd32 accepts str|int)
+                for _k, _vals in obj.items():
+                    for _v in (_vals if isinstance(_vals, list) else [_vals]):
+                        if isinstance(_v, (bytes, bytearray)):
+                            s = bytes(_v).decode('utf-8', 'ignore').strip()
+                            if s.isdigit() and len(s) == 7:
+                                team_code = s
+                                code_src = 'f%s' % _k
+                                break
+                        elif isinstance(_v, int) and 1000000 <= _v <= 9999999:
+                            team_code = str(_v)
+                            code_src = 'f%s(int)' % _k
+                            break
+                    if team_code:
+                        break
             for m in obj.get(6, []):
                 if isinstance(m, (bytes, bytearray)):
                     mm = _raw_fields_multi(bytes(m))
@@ -4426,7 +4572,7 @@ def _parse_team_roster(inner: bytes):
                             break
     except Exception:
         pass
-    return (team_code, uids)
+    return (team_code, uids, code_src)
 
 async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, current_key, current_iv, writer, ts=None):
     ts = ts or _team_state
@@ -4438,13 +4584,16 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
                 if len(hex_data) <= _roff + 8:
                     continue
                 try:
-                    _tc, _uids = _parse_team_roster(bytes.fromhex(hex_data[_roff:]))
+                    _tc, _uids, _tcsrc = _parse_team_roster(bytes.fromhex(hex_data[_roff:]))
                 except Exception:
                     continue
                 if _tc:
                     async with ts['lock']:
-                        if not ts.get('team_code'):
+                        _had_code = bool(ts.get('team_code'))
+                        if not _had_code:
                             ts['team_code'] = _tc
+                    if not _had_code:
+                        print_info(f'[SQUAD] team code acquired from frame: {_tc} (src={_tcsrc})')
                 for _u in _uids:
                     await _team_member_join(_u, ts=ts, confirmed=True)
                 if _tc or _uids:
@@ -4534,8 +4683,18 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
                 if _is_valid_group_id(c):
                     group_id = c
                     if DEBUG_TEAM_PACKETS or not confirmed_in_team:
-                        print_success(f'[TEAM-IN {uid_str}]  group_id@root.f{k}: {c[:24]}...')
+                        print_success(f'[TEAM-IN {uid_str}] group_id@root.f{k}: {c[:24]}...')
                     break
+        if group_id:
+            # persist for invite-free self-accept: members can fire the
+            # NA-proven accept packet with leader+group_id even when the
+            # server stops pushing invite frames.
+            async with ts['lock']:
+                _had_gid = not ts.get('group_id')
+                if _had_gid:
+                    ts['group_id'] = group_id
+            if _had_gid:
+                print_info(f'[SQUAD] group_id acquired from frame: {group_id[:24]}')
         all_f = list(target_dict.keys()) + list(dec.keys())
         tc = None
         for k in all_f:
@@ -4693,6 +4852,13 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
 
     async def trigger_post_match_refresh():
         try:
+            # CS: the squad team survives the cmd4 close server-side —
+            # arm the reuse flag so the next Forming pass skips the
+            # invite re-form (see the _reuse_team block in _team_coordinator).
+            if _cs_flag:
+                async with ts['lock']:
+                    if ts.get('persist_team_code'):
+                        ts['squad_team_alive'] = True
             now_r = time.time()
             if now_r - _last_pm_refresh['t'] < 15.0:
                 return
@@ -4780,14 +4946,47 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 n = len(ts['peers'])
                 if ts['leader_uid'] != uid_str or n < TEAM_BOTS:
                     return
+            # CS squad-team reuse (post-cmd4): a CS team PERSISTS across
+            # matches server-side — invite-based re-form is a no-op there
+            # (members never receive the invite; field evidence16:52-17:10:
+            # cycle #1..#32 twice,0 accepts, fresh re-login did not help).
+            # Reuse the intact team instead of creating a new one. The
+            # reuse_attempts cap (2) is the escape hatch: if the reused
+            # team is actually dead, search times out -> ladder -> full
+            # form after two tries.
+            _reuse_team = False
+            _reuse_n = 0
+            if _cs_flag:
+                async with ts['lock']:
+                    _alive = bool(ts.get('squad_team_alive'))
+                    _persist = ts.get('persist_team_code')
+                    _reuse_n = int(ts.get('reuse_attempts', 0) or 0)
+                if cs_should_reuse_team(_cs_flag, _alive, _persist, _reuse_n):
+                    _reuse_team = True
+                    async with ts['lock']:
+                        ts['team_code'] = _persist
+                        ts['squad_team_alive'] = False
+                        ts['searching'] = False
+                        ts['search_started_at'] = None
+                        ts['last_accept'] = {}
+                        ts['reuse_attempts'] = _reuse_n + 1
             await asyncio.sleep(TEAM_READY_DELAY)
-            print_info(f'[SQUAD] Forming team ({n}/{TEAM_BOTS} online) · Leader: {uid_str}')
-            async with ts['lock']:
-                ts['team_code'] = None
-                ts['pk_code'] = None
-                ts['searching'] = False
-                ts['search_started_at'] = None
-                ts['last_accept'] = {}
+            if _reuse_team:
+                print_success(f'[SQUAD] {uid_str} reusing intact CS squad team '
+                              f'(attempt {_reuse_n + 1}/2, skip re-form)')
+                async with ts['lock']:
+                    _rp = list(ts.get('peers', {}).keys())
+                for _p in _rp:
+                    await _team_member_join(_p, ts=ts, confirmed=True)
+            else:
+                print_info(f'[SQUAD] Forming team ({n}/{TEAM_BOTS} online) · Leader: {uid_str}')
+            if not _reuse_team:
+                async with ts['lock']:
+                    ts['team_code'] = None
+                    ts['pk_code'] = None
+                    ts['searching'] = False
+                    ts['search_started_at'] = None
+                    ts['last_accept'] = {}
             own_id_num = None
             if current_account_data:
                 own_id_num = current_account_data.get('account_id')
@@ -4796,24 +4995,33 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     own_id_num = int(uid_str)
                 except Exception:
                     own_id_num = 0
-            try:
-                pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version, mode=_mode_id, match_mode=_match_mode)
-                if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
-                    _writer_ref['w'].write(pkt)
-                    await _writer_ref['w'].drain()
-                    await _team_member_reset(keep_leader=False, ts=ts)
-                    await _team_member_join(uid_str, ts=ts, confirmed=True)
-            except Exception as e:
-                print_error(f'[SQUAD] create_team error: {e}')
-            _cw_deadline = time.time() + 1.0
-            await asyncio.sleep(0.15)
-            while time.time() < _cw_deadline:
-                if not _team_active['flag'] or ts.get('epoch') != my_epoch:
-                    break
-                async with ts['lock']:
-                    if ts.get('team_code'):
+            if not _reuse_team:
+                try:
+                    pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version, mode=_mode_id, match_mode=_match_mode)
+                    if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
+                        _writer_ref['w'].write(pkt)
+                        await _writer_ref['w'].drain()
+                        await _team_member_reset(keep_leader=False, ts=ts)
+                        await _team_member_join(uid_str, ts=ts, confirmed=True)
+                except Exception as e:
+                    print_error(f'[SQUAD] create_team error: {e}')
+                _cw_deadline = time.time() + 1.0
+                await asyncio.sleep(0.15)
+                while time.time() < _cw_deadline:
+                    if not _team_active['flag'] or ts.get('epoch') != my_epoch:
                         break
-                await asyncio.sleep(0.05)
+                    async with ts['lock']:
+                        if ts.get('team_code'):
+                            break
+                    await asyncio.sleep(0.05)
+                async with ts['lock']:
+                    _tc_now = ts.get('team_code')
+                if _tc_now:
+                    # a FRESH team was created and confirmed — remember it
+                    # as the reusable squad team and reset the escape cap.
+                    async with ts['lock']:
+                        ts['persist_team_code'] = _tc_now
+                        ts['reuse_attempts'] = 0
             heartbeat_stop = asyncio.Event()
             ready_ev = asyncio.Event()
             ts['ready_event'] = ready_ev
@@ -4834,8 +5042,12 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             hb_task = asyncio.create_task(heartbeat_loop())
             invite_start = time.time()
             cycle = 0
+            _invite_ops = 0
+            _budget_logged = False
             while time.time() - invite_start < TEAM_INVITE_MAX_TIME:
                 if not _team_active['flag'] or ts.get('epoch') != my_epoch or bot_state.is_paused(uid_str):
+                    break
+                if _reuse_team:
                     break
                 cnt = await _team_member_count(ts=ts)
                 if cnt >= TEAM_SIZE:
@@ -4858,6 +5070,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 cycle += 1
                 sent_any = False
                 for tuid in invite_targets:
+                    if _invite_ops >= TEAM_INVITE_OPS_BUDGET:
+                        break
                     async with ts['members_lock']:
                         joined = str(tuid) in ts.get('confirmed_members', set()) or (str(tuid) in ts['members'] and cycle == 1)
                     if joined:
@@ -4871,7 +5085,15 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     except Exception as e:
                         if DEBUG_TEAM_PACKETS:
                             print_warning(f'[SQUAD] invite err: {e}')
+                    _invite_ops += 1
                     await asyncio.sleep(0.02)
+                if _invite_ops >= TEAM_INVITE_OPS_BUDGET and not sent_any:
+                    # budget spent and nothing accepted — stop firing into
+                    # a dead path; keep waiting for ready_ev until the
+                    # form window ends, then the rebuild backoff applies.
+                    if not _budget_logged:
+                        _budget_logged = True
+                        print_warning(f'[SQUAD] invite budget spent ({TEAM_INVITE_OPS_BUDGET} ops, {cnt}/{TEAM_SIZE} joined) -> holding')
                 if sent_any and (cycle == 1 or cycle % 4 == 0):
                     print_info(f'[SQUAD] Sent invites -> {cnt}/{TEAM_SIZE} joined (cycle #{cycle})')
                 # Backoff: rounds past the early window slow to2s so a dead
@@ -4891,10 +5113,30 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 await asyncio.gather(hb_task, return_exceptions=True)
             except Exception:
                 pass
+            if final_cnt < TEAM_SIZE and _team_active['flag'] and ts.get('epoch') == my_epoch:
+                # Rebuild backoff: the unthrottled loop (invite storm +
+                # full squad relogin every ~31s) is what got the gateway's
+                # invite ops silently dropped. Wait out the ladder first,
+                # watching for a late accept that completes the squad.
+                _ff = int(ts.get('failed_forms', 0) or 0)
+                _bf = squad_restart_backoff(_ff)
+                print_info(f'[SQUAD] form incomplete ({final_cnt}/{TEAM_SIZE}) -> '
+                           f'rebuild in {int(_bf)}s (failed #{_ff + 1})')
+                _bf_end = time.time() + _bf
+                while time.time() < _bf_end:
+                    if not _team_active['flag'] or ts.get('epoch') != my_epoch \
+                            or bot_state.is_paused(uid_str):
+                        return
+                    if await _team_member_count(ts=ts) >= TEAM_SIZE:
+                        break
+                    await asyncio.sleep(1.0)
+                final_cnt = await _team_member_count(ts=ts)
             if final_cnt < TEAM_SIZE:
                 if _team_active['flag'] and ts.get('epoch') == my_epoch:
+                    ts['failed_forms'] = int(ts.get('failed_forms', 0) or 0) + 1
                     await _trigger_squad_restart(ts, f'Incomplete squad ({final_cnt}/{TEAM_SIZE}) -> auto-rebuilding team')
                 return
+            ts['failed_forms'] = 0
             await asyncio.sleep(TEAM_FINAL_WAIT)
             search_logged = False
             incomplete_since = None
@@ -5040,6 +5282,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 return
             my_id = current_account_data.get('account_id', uid_str) if current_account_data else uid_str
             last_ready_sent_at = 0.0
+            # join-by-code state (invite-free squad join, ref skilluse)
+            _jc_state = {'t': 0.0, 'n': 0}
             while _team_active['flag'] and ts.get('epoch') == my_epoch:
                 _m2, _ch = apply_squad_mode_resync(ts, _mode, uid_str)
                 if _ch:
@@ -5078,6 +5322,51 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         continue
                     if await _team_member_count(ts=ts) < TEAM_SIZE:
                         last_ready_sent_at = 0.0
+                        # Invite-free join: the reference forms every squad
+                        # by having slaves join the leader's TEAM CODE
+                        # directly (skilluse br_join_team_pkt) — a different
+                        # server op than invites, which the gateway may be
+                        # dropping (field 2026-12-13: invite pushes stopped
+                        # after the match while create/heartbeat kept working).
+                        try:
+                            _tc_j = ts.get('team_code')
+                            _gid_j = ts.get('group_id')
+                            _ldr_j = ts.get('leader_uid')
+                            async with ts['members_lock']:
+                                _in_j = uid_str in ts.get('confirmed_members', set()) \
+                                    or uid_str in ts.get('members', set())
+                            if not _in_j and (_tc_j or (_gid_j and _ldr_j)):
+                                _now_j = time.time()
+                                if (_now_j - _jc_state['t'] >= 3.0
+                                        and _jc_state['n'] < 6
+                                        and _writer_ref['w']
+                                        and not _writer_ref['w'].is_closing()):
+                                    _sent_j = []
+                                    if _gid_j and _ldr_j:
+                                        # NA-proven packet shape: the same
+                                        # accept that worked at 16:42, fired
+                                        # invite-free with leader+group_id
+                                        _pkt_a = accept_team_invite(
+                                            int(_ldr_j), _gid_j, current_key,
+                                            current_iv, region=account_region,
+                                            game_version=str(client_version or '1.132.21'))
+                                        _writer_ref['w'].write(_pkt_a)
+                                        _sent_j.append('accept')
+                                    if _tc_j:
+                                        _pkt_j = join_team_by_code(
+                                            _tc_j, current_key, current_iv,
+                                            region=account_region,
+                                            game_version=str(client_version or '1.132.21'))
+                                        _writer_ref['w'].write(_pkt_j)
+                                        _sent_j.append('code')
+                                    await _writer_ref['w'].drain()
+                                    _jc_state['t'] = _now_j
+                                    _jc_state['n'] += 1
+                                    print_info(f'[SQUAD] {uid_str} join-by-code '
+                                              f'{"+".join(_sent_j)} '
+                                              f'(attempt {_jc_state["n"]}/6)')
+                        except Exception as _ej:
+                            print_warning(f'[SQUAD] join-by-code err: {_ej}')
                         await asyncio.sleep(0.25)
                         continue
                     now_m = time.time()
@@ -5582,6 +5871,13 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     pass
                                 _mcap = f'{active_now}/{MAX_CONCURRENT_MATCHES}' if MAX_CONCURRENT_MATCHES > 0 else f'{active_now} live'
                                 print_success(f'[MATCH FOUND] {uid_str} ({current_search_region}) -> {server_ip_port} | Match #{match_index} ({_mcap}) · Instant reconnect')
+                                try:
+                                    # a real match started on the current
+                                    # squad team — clear the reuse escape cap
+                                    async with ts['lock']:
+                                        ts['reuse_attempts'] = 0
+                                except Exception:
+                                    pass
                                 async with ts['lock']:
                                     ts['peers'].pop(uid_str, None)
                                 await _team_member_leave(uid_str, ts=ts)

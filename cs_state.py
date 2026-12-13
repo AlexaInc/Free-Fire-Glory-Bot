@@ -491,6 +491,22 @@ class CSMatchStateMachine:
             self.events.append(CSEvent('skill_fail', {'round': self.round_no}, now))
             self._log(f'[CS] {self.account_id}: skill FAIL (round {self.round_no})')
             return
+        if cmd == CMD_USE_SKILL:
+            # Server CAST ACK (reference ff skilluse.py: inbound cmd248 ->
+            # mark_accepted): our reliable cmd248 cast came back. Only
+            # counts while OUR request is in flight — like CMD_SKILL_STATE
+            # above, a stray248 must not refresh state.
+            if self._pending_since is None:
+                self.skill_state_foreign += 1
+                self.events.append(CSEvent('skill_state_foreign', {'round': self.round_no}, now))
+                return
+            self.skill_acks += 1
+            self.skill_active_until = now + HOMER_EFFECT_S
+            self.cooldown_ready_at = now + self.cooldown_s
+            self._pending_since = None
+            self.events.append(CSEvent('skill_ack', {'round': self.round_no, 'via': 'cmd248'}, now))
+            self._log(f'[CS] {self.account_id}: skill ACK via cmd248 (round {self.round_no})')
+            return
         if cmd in (CMD_TAKE_DAMAGE, CMD_SHOW_DAMAGE, CMD_PLAYER_HURT):
             self.damage_events += 1
             self.events.append(CSEvent('damage', {'cmd': cmd}, now))

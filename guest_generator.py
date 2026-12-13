@@ -396,9 +396,17 @@ def fetch_version_config(region: str = "BD", session: Optional[requests.Session]
             if j.get("vercfg_sign"):
                 _VERCFG_SIGN_CACHE[reg] = str(j["vercfg_sign"])
             try:
+                # cdn/client_ip captured for MajorLogin field-106/field-20:
+                # the official client configures its CDN triple from this
+                # same version config, and reports the client_ip the config
+                # edge observed (ban-RCA §23 — static BD CDN + fabricated
+                # pool IP for every region was a confirmed deviation).
                 _EXTRA_CONFIG[reg] = {
                     "network_log_server": str(j.get("network_log_server") or ""),
                     "web_log_server": str(j.get("web_log_server") or ""),
+                    "cdn_url": str(j.get("cdn_url") or ""),
+                    "abhotupdate_cdn_url": str(j.get("abhotupdate_cdn_url") or ""),
+                    "client_ip": str(j.get("client_ip") or ""),
                 }
             except Exception:
                 pass
@@ -454,7 +462,24 @@ def build_login_and_data_payloads(
     now_str_val = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
     reg_upper = region.upper()
-    if not client_ip or client_ip == "direct":
+    # Official-conformant source first: the client_ip the version-config
+    # edge observed for this connection (what the real client reports —
+    # ver.php returns it per request). This WINS over any caller-supplied
+    # value: callers historically passed fabricated regional/device pool
+    # IPs (RCA §23 deviation — claimed IP ≠ TCP source). Pool remains
+    # only as legacy fallback when config is cold.
+    cfg_ip = str((_EXTRA_CONFIG.get(reg_upper) or {}).get("client_ip") or "")
+    if not cfg_ip:
+        # cold config: one bounded benign GET (same endpoint the login
+        # flow already uses) so the official source is attempted first
+        try:
+            fetch_version_config(reg_upper)
+        except Exception:
+            pass
+        cfg_ip = str((_EXTRA_CONFIG.get(reg_upper) or {}).get("client_ip") or "")
+    if cfg_ip:
+        client_ip = cfg_ip
+    elif not client_ip or client_ip == "direct":
         ip_pool = REGIONAL_IPS.get(reg_upper, REGIONAL_IPS["BD"])
         client_ip = random.choice(ip_pool)
 
@@ -463,6 +488,12 @@ def build_login_and_data_payloads(
     major_login[90] = area_city
     major_login[91] = area_state
     major_login[107] = _VERCFG_SIGN_CACHE.get(reg_upper, DEFAULT_VERCFG_SIGN)
+    # field106 stays the shipped static for ALL regions (RCA §23): the
+    # official string is NOT reconstructible from ver.php — the observed
+    # BD static seg0 = cdn_url + "live/ABHotUpdates/" (cdn_url alone
+    # mismatches), so any config-composed value would be invented.
+    # Live-proven accepted for BD/NA/SG registrations. Report-only
+    # unknown: the true NA/SG field106 (BD-fallback, same as ref).
     if isinstance(device_profile, dict):
         # Apply EVERY hardware field the profile provides. Previously only
         # OS/GPU/model were copied, so an "emulator" registration still claimed
@@ -736,9 +767,16 @@ class GarenaClient:
             "X-GA-SV": str(int(time.time())),
             "X-Unity-Version": Config.UNITY_VERSION,
         }
+        # Region-assignment lever: the lock_region served with this jwt is
+        # derived from the connection IP of THIS request (SG egress -> SG,
+        # US egress -> NA fallback; evidence reports/cs_cohort_sg_20261213).
+        # NOTE (RCA §24): no proxy/connection-routing knob exists here —
+        # Garena rejects proxy egress (HTTP403) and per order no
+        # connection-routing mechanisms are used. Logins are always direct.
         for _ in range(retries):
             try:
-                resp = self.session.post(url, headers=hdrs, data=payload, verify=False, timeout=8)
+                resp = self.session.post(url, headers=hdrs, data=payload,
+                                         verify=False, timeout=8)
                 if resp.status_code != 200 or len(resp.content) < 40:
                     self.last_error = f"MajorLogin HTTP {resp.status_code}: {resp.text[:100]}"
                     continue
@@ -772,7 +810,8 @@ class GarenaClient:
                 time.sleep(0.05)
         return None
 
-    def choose_region(self, region: str, jwt_token: str, login_url: str, release_version: str) -> bool:
+    def choose_region(self, region: str, jwt_token: str, login_url: str,
+                      release_version: str, server_url: Optional[str] = None) -> bool:
         region_code = region.upper()
         proto = create_proto({1: region_code})
         cipher = AES.new(Config.AES_KEY, AES.MODE_CBC, Config.AES_IV)
@@ -791,13 +830,29 @@ class GarenaClient:
         # HAMII's catalog puts ChooseRegion on the CLIENT cluster host
         # (client.* family), not the login host — the loginbp-only call
         # never got a200 and the region correction silently failed
-        # ("still locked into NA"). Try the clientbp sibling first, then
-        # the original login_url.
+        # ("still locked into NA"). The account's OWN cluster host (MajorLogin
+        # field-10 server_url, e.g. client.us.freefiremobile.com for an
+        # NA-locked guest) is the authoritative target and must be tried
+        # FIRST: the 2026-12-13 SG cohort posted ChooseRegion only to the
+        # ppmainecoonghj siblings (401/400) while the account actually
+        # lived on client.us.freefiremobile.com — never queried.
         base = login_url.rstrip("/")
         hosts = []
+        if server_url:
+            _su = str(server_url).strip().rstrip("/")
+            if _su.startswith("http"):
+                hosts.append(_su)
         if "loginbp." in base:
             hosts.append(base.replace("loginbp.", "clientbp.", 1))
         hosts.append(base)
+        # de-dup, keep order
+        _seen_h = set()
+        _hosts2 = []
+        for _h in hosts:
+            if _h not in _seen_h:
+                _seen_h.add(_h)
+                _hosts2.append(_h)
+        hosts = _hosts2
         statuses = []
         for u in hosts:
             try:
@@ -1172,7 +1227,8 @@ class AccountGenerator:
                         callback(f"[WARN] login locked into {_seen} (wanted {region.upper()}) -> correcting")
                     _cr_ok = False
                     try:
-                        _cr_ok = api.choose_region(region, jwt_token, login_url, release_v)
+                        _cr_ok = api.choose_region(region, jwt_token, login_url,
+                                                  release_v, server_url=server_url_raw)
                     except Exception:
                         _cr_ok = False
                     if callback and not _cr_ok:

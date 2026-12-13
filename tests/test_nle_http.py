@@ -28,6 +28,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import br_engine as E  # noqa: E402
 from Crypto.Cipher import AES  # noqa: E402
+import guest_generator as _gg  # noqa: E402
+# RCA §23: cold-config path does a bounded ver.php fetch — never in tests
+_gg.fetch_version_config = lambda *a, **k: None
 
 passed = failed = 0
 
@@ -78,8 +81,10 @@ c = FakeClient(200)
 ok = _run(c)
 urls = [x['url'] for x in c.calls]
 check('url_two_paths', urls == [
-    'https://cluster.example.invalid/NetworkLogEvent',
-    'https://cluster.example.invalid/LogEvent'], str(urls))
+    'https://nanetwork.ggblueshark.com/NetworkLogEvent',
+    'https://nanetwork.ggblueshark.com/LogEvent'], str(urls))
+check('server_url_never_used',
+      all('cluster.example.invalid' not in u for u in urls), str(urls))
 check('no_double_slash', all('//' not in u.replace('https://', '')
                              for u in urls), str(urls))
 check('returns_true_on_200', ok is True)
@@ -143,7 +148,8 @@ import json as _json
 body = c.calls[0]['data']
 check('body_is_bytes', isinstance(body, (bytes, bytearray)))
 check('body_default_exact',
-      bytes(body) == b'{"event_type":"NONE","event_payload":"{}"}',
+      bytes(body) ==
+      b'{"event_type":"EventType_NONE","event_payload":"{}"}',
       repr(bytes(body)))
 _d = _json.loads(bytes(body))
 check('body_field_types',
@@ -157,7 +163,8 @@ asyncio.run(E.network_log_event('uid-b', 'https://x.invalid', 'j',
                                 payload=b'{"k":1}'))
 d3 = _json.loads(c3.calls[0]['data'])
 check('body_weapon_name',
-      d3 == {'event_type': 'WEAPON', 'event_payload': '{"k":1}'}, repr(d3))
+      d3 == {'event_type': 'EventType_WEAPON',
+             'event_payload': '{"k":1}'}, repr(d3))
 check('event_type_in_enum', E.EVENT_TYPE_ENUM['WEAPON'] == 2)
 
 # ------------------------------------------------------------------

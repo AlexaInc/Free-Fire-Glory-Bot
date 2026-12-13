@@ -597,3 +597,140 @@ Note: calls to `server_url` fallback hosts that do not serve NLE (`clientbp…`/
 ### 22.5 Verdict
 
 The login-safety guard is intact and now backed by a **working, evidence-proven** NLE/LogEvent/Ping path: a well-formed request gets HTTP 200 live today. Any future fresh-MajorLogin ban correlation can no longer be explained by a malformed-NLE outage on our side.
+
+
+---
+
+## §23 Ban-RCA client-behavior deviations, fixes, and unknowns (2026-12-13, IL2CPP RE)
+
+Method: global-metadata census (EventLogger type 12372 = 518 methods; typedef 6595
+`EventType`; typedef 6202 `HTTP_EventLogReq`), capstone disasm of
+`SendBeforeLoginEventLog` @ 0x6cf2360 and `SendNetworkEventLog` @ 0x6cf3154 with
+callers_of census, the335 `EVENT_TYPE_*` metadata constants, and live probes on a
+cached session (no logins). Supersedes §21.2's body reading where noted.
+
+### 23.1 Official wire contract (confirmed)
+
+- `HTTP_EventLogReq` = `{1: string event_type, 2: string event_payload}` — the
+  request body on the wire is **JSON** (`{"event_type":...,"event_payload":...}`):
+  both senders enqueue with `reqDataType=2` (LitJson path; `Enum.ToString()` for
+  event_type, `LitJson.ToJson` for payload). Live probe: protobuf bodies →
+  HTTP400 `invalid request body` (all variants incl. `EventType_NONE`), the JSON
+  shape → HTTP200. Login-family bodies stay encrypted protobuf — only the event
+  family is JSON.
+- Senders of pre-login events = **exactly 4 call sites**: OTP bind / unbind /
+  change + `LogEventTypeBannedPlayerAppeal`. **There is no official generic
+  pre-login heartbeat event.**
+- Event vocabulary = `EventType<Name>` (335 constants; e.g.
+  `EventTypeProtocolStats`, `EventTypeBANNED_PLAYER_APPEAL`,
+  `EventTypeFFAnti`, `EventTypeHACK_CLIENT_FIX`) plus enum member names
+  (`EventType_NONE` … `EventType_EVE`). Bare `NONE`/`WEAPON` appear nowhere.
+- Upload URL = `config.NetworkLogServerAddr + Enum.ToString()` — the dedicated
+  per-region `{region}network.ggblueshark.com` host (+ `/LogEvent` fallback
+  path, dual-target from `1d50044`). The official client never POSTs events to
+  the loginbp auth host or the game-cluster `server_url`.
+
+### 23.2 Deviation table → fixes
+
+| # | Deviation (our client vs official) | Evidence | Status |
+|---|---|---|---|
+| D1 | event_type default `NONE` (not in official vocab); match-close stats event used same default | 335 constants + enum member names | **FIXED** — `_nle_body` default → `EventType_NONE`; int/legacy values map to member names; match-close → `EventTypeProtocolStats` (real counters unchanged) |
+| D2 | NLE host candidates included `server_url`/loginbp/cluster fallbacks | live `loginbp…/NetworkLogEvent` → HTTP404 (requests the official client does not make); §23.1 URL rule | **FIXED** — `_network_log_hosts` = config `network_log_server` + bounded pattern fallback only; `server_url` kept inert for signature/caches |
+| D3 | Suspected body format drift (§21.2 read `reqDataType=1` = protobuf) | §23.1 live probe + `w6=2` in both senders | **RESOLVED — no change**: JSON was already our body and is official; §21.2 reading corrected here |
+| D4 | MajorLogin field20 = fabricated regional/device-pool IP (retired pools / devices.json) | ver.php returns `client_ip` per request = the observed TCP source (live: `136.67.245.218`); real client reports this field | **FIXED** — `build_login_and_data_payloads`: config `client_ip` WINS over any caller value; pool only when config cold (bounded fetch); br_engine/app paths all delegate to this builder |
+| D5 | field90/91: NA accounts claim BD city/state (Mymensingh/Bangladesh) | REGIONAL_AREAS has no NA vocabulary; pools only cover BD/IND/ME/SG/ID/PK | **OPEN, report-only** — official NA city/state vocabulary unknown (not in config/metadata); no guessing. BD/IND/ME/SG/ID/PK pools unchanged (pooled regions live-proven) |
+| D6 | field106 = BD CDN triple for all regions (incl. NA/SG) | static is byte-identical to ref's `build_login_payload` and live-proven on BD/NA/SG logins; ver.php `cdn_url` does NOT reconstruct it (BD static seg0 = `cdn_url + "live/ABHotUpdates/"`) — a config-composed value would be invented | **OPEN, report-only** — true NA/SG field106 unknown; shipped static kept (ref parity) |
+| D7 | Static identity blocks (FIELD_22 apk `…freefiremax`, static android_id-style blocks, CDN `dl.cdn.freefiremobile.com`) while field19 is unique per account | BOTH our builder and ref `build_login_payload`/`reg_msg` ship the same statics; devices.json carries no android_id | **report-only** — changing them = fabrication; identical to ref behavior |
+| D8 | No anti-cheat event streams (`EventTypeFFAnti`, `EventTypeHACK_CLIENT_FIX`, `AndroidApplicationDetection`) | these exist only in the anti-cheat SDK path; payload bytes never captured | **report-only, cannot fix** — fabricating them is prohibited |
+| D9 | Extra pre-login NLE (guard telemetry, event `EventType_NONE`, payload `{}`) that the official client does not send before login | §23.1 sender census = OTP + ban-appeal only | **retained by design** (d2ff814 guard — the ban-avoidance safeguard itself); honest minimal payload, official event_type token; documented deviation |
+| D10 | Request `customHeaders` map + config+0xb8 encrypt gate never observed | §21.6/§23.1 unknowns | **OPEN unknown** — values not readable from available evidence; no guessing |
+
+### 23.3 Ruled out as the ban cause (evidence)
+
+- Version drift: live ver.php = `1.134.21` / OB55 = our sent values.
+- Device fleet linkage: all 24 (BD-old, BD-fresh, NA) banned identically —
+  no per-batch device/IP signature (devices.json unique per account).
+- NLE outage / body schema: NLE returned HTTP200 with our JSON before every
+  registration; protobuf bodies are rejected by the edge (so §21.2-style
+  "must switch to protobuf" would have BROKEN the channel).
+- Region: BD and NA cohorts banned with identical `Protection Bypass` verdicts.
+
+### 23.4 Remaining unknowns (honestly unresolved)
+
+1. Server-side verdict logic — what specifically triggers the instant
+   `Protection Bypass` ban (9–40 s after MajorLogin) cannot be read from the
+   client binary.
+2. Anti-cheat SDK event payloads (`FFAnti`/`HACK_CLIENT_FIX`/app-detection) —
+   no capture exists; cannot be reproduced honestly.
+3. Official NA (and non-pooled) field90/91 vocabulary and NA field106 (D5/D6).
+4. `customHeaders` contents + encrypt-flag runtime value (D10).
+5. Whether the verdict reacts to client-payload content, IP reputation, or
+   server-side registration state — undecidable from available evidence.
+
+### 23.5 Verification
+
+- `tests/test_login_payload_conformance.py` (new, offline): field20 config-wins,
+  field106 static-not-composed, cold fallbacks, BD byte-identity.
+- Updated `test_nle_http` / `test_network_log` / `test_eventlog` to the
+  official contract (member-name event_types, config-only hosts, offline
+  fetch guard). Full suite: **27/27 files green**.
+- Registration path (D-reg) cross-checked vs ref: our `major_register` field
+  set == ref `reg_msg` field set (FIELD_22 size diff 673 B vs 662 B remains
+  open — which matches the live client is not established from statics).
+
+
+---
+
+## §24 SG method recovery — exact limitation (2026-12-13, ordered step 2)
+
+Question: reuse the earlier legitimate SG procedure (ordered task), or report
+the exact limitation if SG is impossible from this environment.
+
+### 24.1 What the earlier method actually was (git + files + ref)
+
+- `840dcc8` "Region correction: clientbp-first ChooseRegion + geo-verified SG
+  IP pool" (Dec-12) — its OWN commit message records the outcome: *"new guests
+  still lock NA (connection-IP driven) and ChooseRegion returns non-200 on
+  both hosts"*. The only component that ever changed anything was the
+  geo-verified SG IP **pool** — a fabricated `client_ip` claim, now prohibited
+  (and it did not change region anyway: NA lock persisted).
+- Ref `force_region_bind` (FFGuildGloryBot-ref): legit flow shape
+  (MajorLogin -> ChooseRegion -> re-login) but server-gated — the server must
+  accept the region change; for guest accounts it does not (below).
+- Registration flow already runs the post-register, pre-MajorLogin
+  ChooseRegion correction (`create_one`) — same wall.
+
+### 24.2 Live evidence (this environment)
+
+| Attempt | Result |
+|---|---|
+| Direct SG registration, no proxy (16:33, `cs_cohort_sg_20261213`) | MajorLogin locks **NA** (connection-IP driven); `ChooseRegion(SG)`: clientbp=401, loginbp=400; **0/8 registered** |
+| ChooseRegion variants on existing accounts (21:03-21:10) | 400 `BR_ACCOUNT_UPDATE_REGION_FAILED` on every host/verb; `client.us.freefiremobile` 400 (was 401) still NA |
+| SG-egress proxies (21:16-21:35, now prohibited) | `guest:register` HTTP403 / `MajorLogin` HTTP403 — Garena rejects proxy egress outright |
+| Egress reality | this sandbox exits via US IPs (live observed `136.67.245.218`, `136.87.11.138`) |
+
+### 24.3 Historical census
+
+- `accounts.json` now: BD16 + NA8. Pre-wipe backup (`state_pre_wipe_2026-12-13`):
+  **BD338 + NA4 = 0 SG accounts ever persisted** across the whole project.
+
+### 24.4 Conclusion (exact limitation)
+
+Region assignment for new guests = **the connection IP of the first
+MajorLogin** (evidence: NA lock from US egress with SG payload fields intact;
+`840dcc8` same observation). From this environment:
+
+1. the only egress available is US -> new accounts lock **NA**;
+2. post-hoc region correction is **server-gated** (401/400 for guest tokens on
+   both official hosts, repeated Dec-12 and Dec-13) — the official client
+   cannot change a guest's region either;
+3. the two levers that historically "produced" SG — SG-proxy egress and
+   fabricated geo-IP claims — are respectively **prohibited by order** and
+   **ineffective/counter to the no-fabrication rule** (and proxies are
+   rejected by Garena with HTTP403 anyway).
+
+**SG accounts are therefore not obtainable from this environment without
+prohibited mechanisms. No further SG attempts will be made.** SG-dependent
+goals (SG squad in guild 3108221611, SG cohort) are reported as blocked by
+this limitation; NA/BD paths continue (BD only for the16 exempt legacy
+records; new work uses NA).

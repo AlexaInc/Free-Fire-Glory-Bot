@@ -26,7 +26,10 @@ import guest_generator as gg  # noqa: E402
 
 COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 TAG = sys.argv[2] if len(sys.argv) > 2 else 'phase2_registration_evidence'
-REGION = 'BD'
+# Region override: `phase2_registration_test.py <count> <tag> <REGION>`
+# (CS-step cohorts are NA — SG registration returns 401/400; BD was the
+# historical default.)
+REGION = (sys.argv[3] if len(sys.argv) > 3 else 'BD').upper()
 ENV = 'mobile'
 LINES = []
 SECRETS = []
