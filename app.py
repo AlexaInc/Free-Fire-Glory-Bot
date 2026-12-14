@@ -505,6 +505,7 @@ bot_state = BotState()
 
 import br_engine
 import test_flow
+import ff_intel
 br_engine.set_bot_state(bot_state)
 
 
@@ -4572,6 +4573,64 @@ async def api_test_flow_stop(request):
     return aiohttp.web.json_response({"ok": True, "stop_requested": True})
 
 
+# ================= FF INTEL (external-source intelligence module) ==========
+async def serve_intel(request):
+    path = os.path.join(TEMPLATES_DIR, "intel.html")
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            return aiohttp.web.Response(text=f.read(), content_type="text/html")
+    return aiohttp.web.Response(
+        text="<h1>FF INTEL</h1><p>intel.html not found</p>",
+        content_type="text/html")
+
+
+async def api_intel_ban(request):
+    """Ban status via the Garena support checker. `uid` must be the IN-GAME
+    id (account_id) — login-uid queries are invalid artifacts (§27.10)."""
+    uid = str(request.query.get("uid", "")).strip()
+    if not ff_intel.valid_uid(uid):
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "uid must be 6-14 digits (in-game id)"})
+    res = await ff_intel.check_ban(uid)
+    return aiohttp.web.json_response(res)
+
+
+async def api_intel_profile(request):
+    uid = str(request.query.get("uid", "")).strip()
+    region = str(request.query.get("region", "")).strip()
+    if not ff_intel.valid_uid(uid):
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "uid must be 6-14 digits"})
+    if not region:
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "region required (e. NA, BD, IND)"})
+    res = await ff_intel.get_profile(uid, region)
+    return aiohttp.web.json_response(res)
+
+
+async def api_intel_like(request):
+    """Send likes to a uid via the surveyed RapidAPI service. Session-gated
+    because it performs an external action. Needs RAPIDAPI_KEY."""
+    s = _current_user(request)
+    if not s:
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "Login required"})
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    uid = str(body.get("uid", "")).strip()
+    if not ff_intel.valid_uid(uid):
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "uid must be 6-14 digits"})
+    res = await ff_intel.send_likes(uid)
+    return aiohttp.web.json_response(res)
+
+
+async def api_intel_sources(request):
+    return aiohttp.web.json_response(ff_intel.health_snapshot())
+
+
 # ==================== WEB APPLICATION INITIALIZATION ====================
 def create_web_app() -> aiohttp.web.Application:
     app = aiohttp.web.Application()
@@ -4637,6 +4696,13 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_get("/api/test_flow/state", api_test_flow_state)
     app.router.add_post("/api/test_flow/run", api_test_flow_run)
     app.router.add_post("/api/test_flow/stop", api_test_flow_stop)
+
+    # FF Intel — external-source intelligence (surveyed repos, §27.12)
+    app.router.add_get("/intel", serve_intel)
+    app.router.add_get("/api/intel/ban", api_intel_ban)
+    app.router.add_get("/api/intel/profile", api_intel_profile)
+    app.router.add_post("/api/intel/like", api_intel_like)
+    app.router.add_get("/api/intel/sources", api_intel_sources)
 
     # Admin APIs
     app.router.add_post("/api/admin/login", api_admin_login)
