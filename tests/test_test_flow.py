@@ -141,6 +141,81 @@ class _FakeBotState:
         self.logs.append({"t": 0, "time": "", "message": msg, "level": level})
 
 
+class CheckIdTests(unittest.TestCase):
+    """The support checker must be queried with the IN-GAME id (user-verified
+    2026-12-14): login-uid queries return false 'not banned' / wrong-account
+    while the in-game id reports is_banned=1 (report §27.10)."""
+
+    def test_resolve_prefers_ingame_id(self):
+        id_map = {"8563154148": "19420330824"}
+        self.assertEqual(
+            test_flow.resolve_check_id("8563154148", id_map),
+            "19420330824")
+
+    def test_resolve_falls_back_to_login_uid(self):
+        self.assertEqual(test_flow.resolve_check_id("123", {}), "123")
+
+    def test_query_ids_uses_pool_account_id(self):
+        r = test_flow.FlowRunner()
+        r._load_pool = lambda: [{"uid": "111", "account_id": "999"},
+                                {"uid": "222", "account_id": "888"}]
+        r._id_map = {}
+        self.assertEqual(r._query_ids(["111", "222", "333"]),
+                         {"111": "999", "222": "888", "333": "333"})
+
+    def test_no_login_uid_leaks_as_query_when_mapped(self):
+        # every mapped account must query with account_id, never the uid
+        r = test_flow.FlowRunner()
+        r._load_pool = lambda: [{"uid": f"u{i}", "account_id": f"g{i}"}
+                                for i in range(10)]
+        r._id_map = {}
+        q = r._query_ids([f"u{i}" for i in range(10)])
+        for uid, qid in q.items():
+            self.assertNotEqual(uid, qid)
+            self.assertTrue(qid.startswith("g"))
+
+    def test_query_ids_rebuilds_after_pool_growth(self):
+        # regression: a runner reused across runs must map accounts created
+        # after the first call (stale cache -> T_P_WRONG_ACCOUNT at preflight)
+        recs = [{"uid": "a1", "account_id": "g1"}]
+        r = test_flow.FlowRunner()
+        r._load_pool = lambda: recs
+        r._id_map = {}
+        self.assertEqual(r._query_ids(["a1"]), {"a1": "g1"})
+        recs.append({"uid": "a2", "account_id": "g2"})
+        self.assertEqual(r._query_ids(["a1", "a2"]), {"a1": "g1", "a2": "g2"})
+
+
+class LoginPredicateTests(unittest.TestCase):
+    def _runner(self, uids):
+        r = test_flow.FlowRunner()
+        r.squad_uids = uids
+        return r
+
+    def test_all_online_passes(self):
+        r = self._runner(["u1", "u2"])
+        pred = r._login_predicate()
+        self.assertTrue(pred([], {"u1": "ONLINE", "u2": "IN_TEAM"}))
+
+    def test_missing_status_without_marker_fails(self):
+        r = self._runner(["u1", "u2"])
+        pred = r._login_predicate()
+        self.assertFalse(pred([], {"u1": "ONLINE", "u2": "?"}))
+
+    def test_login_guest_marker_substitutes_for_status(self):
+        # worker sets no status between CONNECTING and IN_TEAM; the
+        # [LOGIN] Guest <uid> line is the early login evidence
+        r = self._runner(["u1", "u2"])
+        pred = r._login_predicate()
+        nl = ["[LOGIN] Guest u1...", "[LOGIN] Guest u2..."]
+        self.assertTrue(pred(nl, {"u1": "?", "u2": "?"}))
+
+    def test_marker_for_only_one_member_fails(self):
+        r = self._runner(["u1", "u2"])
+        pred = r._login_predicate()
+        self.assertFalse(pred(["[LOGIN] Guest u1..."], {"u1": "?", "u2": "?"}))
+
+
 class BanFastFailTests(unittest.TestCase):
     """[BANNED] log markers must fail a stage fast (no180s timeout)."""
 

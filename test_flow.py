@@ -36,6 +36,11 @@ from typing import Any, Callable, Dict, List, Optional
 import aiohttp
 
 # ---- support checker (same recipe the sweeps used; headers verified) ----
+# CRITICAL (user-verified2026-12-14, A/B in report §27.10): the support
+# checker answers for the IN-GAME id (account_id). Querying it with the
+# login uid returns a FALSE 'not banned' (or T_P_WRONG_ACCOUNT) even when
+# the in-game id reports is_banned=1. Every query below resolves the
+# in-game id first — never the login uid.
 BAN_URL = "https://ff.garena.com/api/antihack/check_banned?lang=en&uid={uid}"
 BAN_HEADERS = {
     "X-Requested-With": "B6FksShzIgjfrYImLpTsadjS86sddhFH",
@@ -85,6 +90,16 @@ class Step:
         return {"name": self.name, "status": self.status,
                 "detail": self.detail, "started_at": self.started_at,
                 "finished_at": self.finished_at}
+
+
+def resolve_check_id(uid: str, id_map: Dict[str, str]) -> str:
+    """Pure: support checker must be queried with the IN-GAME id.
+
+    id_map: login uid -> account_id (in-game id). Falls back to the login
+    uid only when no mapping exists (never silently — callers log the
+    query id used).
+    """
+    return str(id_map.get(str(uid)) or str(uid))
 
 
 def classify_check_response(doc: Any) -> tuple:
@@ -170,6 +185,7 @@ class FlowRunner:
         self._join_clan: Optional[Callable] = None
         self._accounts_file = ""
         self._teams_dir = ""
+        self._id_map: Dict[str, str] = {}   # login uid -> in-game id
         self._log_mark = re.compile(
             r"\[MATCH FOUND\]|\[SEARCH\]|\[TEAM |\[EQUIP\]|\[MOVE\]|\[CS\] "
             r"|\[CS-SKILL\]|Squad Leader|Accepted Squad Invite|"
@@ -250,15 +266,38 @@ class FlowRunner:
             "started_at": self.started_at,
         }
 
-    # ---- the ban gate: fresh checker results, never cached ----
+    def _query_ids(self, uids: List[str]) -> Dict[str, str]:
+        """login uid -> the id actually sent to the checker (in-game id).
+
+        Rebuilt from the pool on EVERY call: the runner instance survives
+        across runs, and a cached map once missed an account created after
+        the first run (it fell back to the login uid -> T_P_WRONG_ACCOUNT).
+        Records without an in-game id are left unmapped on purpose: the
+        checker would answer T_P_WRONG_ACCOUNT and the gate fails honestly.
+        """
+        m: Dict[str, str] = {}
+        try:
+            for rec in self._load_pool():
+                u = str(rec.get("uid") or "")
+                g = str(rec.get("account_id") or "").strip()
+                if u and g and g != u:
+                    m[u] = g
+        except Exception:
+            pass
+        self._id_map = m
+        return {u: resolve_check_id(u, m) for u in uids}
+
+    # ---- the ban gate: fresh checker results, never cached, GAME ID ONLY ----
     async def ban_check(self, uids: List[str], when: str) -> Dict[str, str]:
         results: Dict[str, str] = {}
+        qids = self._query_ids(uids)
         async with aiohttp.ClientSession(
                 headers=BAN_HEADERS,
                 timeout=aiohttp.ClientTimeout(total=12)) as sess:
             for uid in uids:
+                qid = qids[uid]
                 try:
-                    async with sess.get(BAN_URL.format(uid=uid)) as r:
+                    async with sess.get(BAN_URL.format(uid=qid)) as r:
                         doc = await r.json(content_type=None)
                     verdict, per, msg = classify_check_response(doc)
                     results[uid] = verdict if verdict != "ERROR" else \
@@ -268,13 +307,14 @@ class FlowRunner:
                 except Exception as e:
                     results[uid] = f"ERROR:{type(e).__name__}"
                 await asyncio.sleep(CHECK_DELAY_S)
-        snap = {"at": time.time(), "when": when, "results": dict(results)}
+        snap = {"at": time.time(), "when": when, "results": dict(results),
+                "query_ids": qids}
         self.ban_history.append(snap)
         if len(self.ban_history) > 40:
             self.ban_history = self.ban_history[-40:]
         banned = [u for u, v in results.items() if v == "BANNED"]
         errs = [u for u, v in results.items() if str(v).startswith("ERROR")]
-        self._emit(f"ban_check[{when}]: "
+        self._emit(f"ban_check[{when}] (in-game ids): "
                    + " ".join(f"{u[-4:]}={results[u]}" for u in uids),
                    "error" if banned else ("warning" if errs else "success"))
         return results
@@ -308,6 +348,24 @@ class FlowRunner:
             rec = self.bot_state.accounts.get(u) or {}
             out[u] = str(rec.get("status") or "?")
         return out
+
+    def _login_predicate(self):
+        """Login passes when every squad member shows an online-ish status
+        OR its [LOGIN] Guest marker appears in the new log lines (the
+        worker never sets a status between CONNECTING and IN_TEAM, so the
+        marker is the only early login evidence)."""
+        online = ("ONLINE", "IN_TEAM", "SEARCHING", "IN_MATCH")
+
+        def pred(nl: List[str], st: Dict[str, str]) -> bool:
+            for u in self.squad_uids:
+                if st.get(u) in online:
+                    continue
+                if any(f"[LOGIN] Guest {u}" in ln for ln in nl):
+                    continue
+                return False
+            return True
+
+        return pred
 
     async def _stage_wait(self, stage: str, predicate, timeout: float,
                           cursor: int) -> str:
@@ -477,11 +535,7 @@ class FlowRunner:
         self._emit(f"squad launch requested ({affected} workers)", "info")
         cur = self._log_cursor()
         r = await self._stage_wait(
-            "launch_login",
-            lambda nl, st: all(st.get(u) in ("ONLINE", "IN_TEAM",
-                                             "SEARCHING", "IN_MATCH")
-                               for u in self.squad_uids),
-            180, cur)
+            "launch_login", self._login_predicate(), 180, cur)
         if r == "ban":
             return
         if r == "timeout":
@@ -524,7 +578,9 @@ class FlowRunner:
                     if s in ("IN_TEAM", "SEARCHING", "IN_MATCH")) >= 4
                 or any("Accepted Squad Invite" in m for m in nl)
                 or any("Squad Leader" in m for m in nl)),
-            300, cur)
+            # observed: first join-by-code cycle can stall >210s -> squad
+            # auto-restart -> ONLINE ~+253s, then invites;300 was too tight
+            420, cur)
         if r == "ban":
             return
         if r == "timeout":

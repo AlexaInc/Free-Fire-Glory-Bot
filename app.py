@@ -3692,6 +3692,16 @@ def _restart_team_accounts(t: dict) -> int:
                     pass
                 bot_state.account_workers.pop(k, None)
         if u and pwd:
+            # accounts added outside the panel (e.g. test-flow squad picks)
+            # were never registered: update_status is a no-op for unknown
+            # keys, so the flow's login wait saw '?' forever. Register first
+            # (status -> ONLINE), then immediately mark CONNECTING below.
+            if u not in bot_state.accounts:
+                bot_state.register_account(
+                    uid=u,
+                    nickname=str(a.get("nickname") or a.get("name")
+                                 or f"HZU_{u[-4:]}"),
+                    region=reg, group_id=gid, clan_id=(clan or None))
             task = asyncio.create_task(br_engine.account_loop_guest(
                 u, pwd, region_override=reg, clan_override=clan, group_id=gid,
                 mode=t_mode, player_env=t_env
