@@ -1170,3 +1170,33 @@ file) and the run logs above.
   unverified; if `is_banned` returns0 for any account, that account becomes
   eligible for a single authorized login and the BR/CS test plan resumes.
 - New registrations remain prohibited by standing order.
+
+### §27.9 Live test-flow run (2026-12-1408:33 UTC) — checker/login channel divergence
+
+The new ban-gated E2E test flow (panel `/test-flow`) ran its CS_RANKED
+pass with4 FREE NA accounts (8442/8723/9245/9509, selected only after a
+fresh checker sweep reported FREE):
+
+| Time (UTC) | Channel | Result |
+|---|---|---|
+|08:33:29 | support `check_banned` (preflight) | **FREE** ×4 (plus stale local flags cleared ×2 — checker was authority) |
+|08:33:33 | squad login begins; NLE telemetry | **HTTP200 ×8** (fixed channel healthy) |
+|08:33:36 | **MajorLogin response** | **`Protection Bypass` verdict ×4** → quarantine + workers stopped (3 s after login start) |
+| ~08:37 | support `check_banned` (post-failure, no logins) | **still FREE ×4** |
+
+**Finding (new data point, does not close the investigation):** the
+login-path protection verdict and the support checker **diverge** —
+accounts can be checker-FREE yet receive a `Protection Bypass` verdict at
+MajorLogin, and the subsequent verdict is **not reflected in the checker**
+(at least within the observed window). Corollary for operations: a FREE
+checker result is NOT permission to log in; the login path is the
+authoritative re-test, and it re-bans. Detection ≠ imposition ≠ checker
+visibility — three distinct clocks/channels now observed.
+
+No retries were performed (repeated MajorLogin on flagged accounts is
+prohibited). The BR live attempt was withheld under the standing rule
+"stop if a test risks account restrictions" — the NA evidence shows the
+re-ban is systemic at the login path, so a BR attempt would risk re-banning
+4 further BD accounts for duplicate information. Flow code paths for BR are
+identical machinery (mode switch) and unit-tested; live BR remains BLOCKED
+by the same server-side protection, not by any application defect.
