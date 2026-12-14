@@ -504,6 +504,7 @@ class BotState:
 bot_state = BotState()
 
 import br_engine
+import test_flow
 br_engine.set_bot_state(bot_state)
 
 
@@ -4513,9 +4514,66 @@ async def api_admin_history(request):
     return aiohttp.web.json_response({"ok": True, "history": rows[:500]})
 
 
+# ==================== E2E TEST FLOW (wired into this panel) ====================
+async def serve_test_flow(request):
+    path = os.path.join(TEMPLATES_DIR, "test_flow.html")
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            return aiohttp.web.Response(text=f.read(), content_type="text/html")
+    return aiohttp.web.Response(
+        text="<h1>TEST FLOW</h1><p>test_flow.html not found</p>",
+        content_type="text/html")
+
+
+async def api_test_flow_state(request):
+    return aiohttp.web.json_response({"ok": True,
+                                      "flow": test_flow.runner.state()})
+
+
+async def api_test_flow_run(request):
+    s = _current_user(request)
+    if not s:
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "Login required to run the live flow"})
+    body = await request.json()
+    mode = str(body.get("mode") or "CS_RANKED").upper()
+    if mode not in ("CS_RANKED", "BR_RANKED", "CS_NORMAL"):
+        return aiohttp.web.json_response({"ok": False, "error": "bad mode"})
+    if test_flow.runner.running:
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "flow already running"})
+    passes = int(body.get("passes") or 1)
+    guild_id = str(body.get("guild_id") or test_flow.DEFAULT_GUILD_ID)
+    asyncio.create_task(test_flow.runner.run(mode, passes=passes,
+                                             guild_id=guild_id))
+    return aiohttp.web.json_response(
+        {"ok": True, "mode": mode, "passes": passes, "guild_id": guild_id,
+         "started_by": s.get("username"),
+         "note": "ban gate runs before every stage; no accounts are created "
+                 "(standing order)"})
+
+
+async def api_test_flow_stop(request):
+    s = _current_user(request)
+    if not s:
+        return aiohttp.web.json_response(
+            {"ok": False, "error": "Login required"})
+    test_flow.runner.request_stop()
+    return aiohttp.web.json_response({"ok": True, "stop_requested": True})
+
+
 # ==================== WEB APPLICATION INITIALIZATION ====================
 def create_web_app() -> aiohttp.web.Application:
     app = aiohttp.web.Application()
+
+    # wire the E2E test-flow runner to this panel's state + squad machinery
+    test_flow.runner.bind(
+        bot_state=bot_state,
+        restart_team=_restart_team_accounts,
+        join_clan=join_clan,
+        accounts_file=ACCOUNTS_FILE,
+        teams_dir=TEAMS_DIR,
+    )
 
     # Route mappings
     app.router.add_get("/", serve_login)
@@ -4564,6 +4622,11 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_get("/api/user/squad_info", api_squad_info)
     app.router.add_get("/api/user/history", api_history)
     app.router.add_get("/api/notices", api_notices)
+    # E2E test flow (ban-gated live pipeline, old-panel integration)
+    app.router.add_get("/test-flow", serve_test_flow)
+    app.router.add_get("/api/test_flow/state", api_test_flow_state)
+    app.router.add_post("/api/test_flow/run", api_test_flow_run)
+    app.router.add_post("/api/test_flow/stop", api_test_flow_stop)
 
     # Admin APIs
     app.router.add_post("/api/admin/login", api_admin_login)
