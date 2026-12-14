@@ -40,6 +40,58 @@ def check(name, cond, detail=""):
 RAW_BAN = bytes.fromhex("4786041013") + b'x\x11Protection Bypassz\x02\x08\x01'
 
 
+# Real MajorLogin ban body captured 2026-12-14 (probe, report §27):
+# field13={1:1,3:1797172448,4:'Protection Bypass'}, field15={1:1};
+# field13.3 = 2026-12-13T14:34:08Z = the SERVER-reported ban time.
+RAW_BAN_REAL = bytes.fromhex(
+    "0bf84550d7a816f1da4d88e515ddcaaccf6f00b0a18d9dc232db460700"
+    "ddfa7fbb7f1c2d03d00fdfef935a79d02cf022b2a68e67e03c75a66f0c"
+    "069ef14e50016a1b080118e0d9fad806221150726f74656374696f6e20"
+    "4279706173737a020801")
+SERVER_BAN_ISO = "2026-12-13T14:34:08Z"
+
+
+def t_server_ban_time():
+    # 1. parser recovers the server ban time from the real captured body
+    got = br_engine._parse_server_ban_time(RAW_BAN_REAL)
+    check("server ban time parsed from real capture", got == SERVER_BAN_ISO,
+          repr(got))
+    # 2. no guessing on empty/foreign bodies
+    check("parser rejects empty", br_engine._parse_server_ban_time(b"") is None)
+    check("parser rejects non-ban body",
+          br_engine._parse_server_ban_time(b"\x0a\x03abc\x12\x05hello") is None)
+    check("parser rejects str input without bytes",
+          br_engine._parse_server_ban_time("Protection Bypass") is None)
+    # 3. mark_account_banned records BOTH times (local detection + server)
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "accounts.json")
+        recs = [{"uid": "333", "nickname": "C"}]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(recs, f)
+        old = br_engine.ACCOUNTS_FILE
+        br_engine.ACCOUNTS_FILE = path
+        try:
+            br_engine.mark_account_banned("333", RAW_BAN_REAL, "majorlogin")
+            with open(path, "r", encoding="utf-8") as f:
+                out = json.load(f)
+        finally:
+            br_engine.ACCOUNTS_FILE = old
+        a = out[0]
+        check("mark records banned_at_server (field13.3)",
+              a.get("banned_at_server") == SERVER_BAN_ISO,
+              repr(a.get("banned_at_server")))
+        check("mark still records local detection banned_at",
+              bool(a.get("banned_at")))
+        check("detection and server time are distinct fields",
+              a.get("banned_at") != a.get("banned_at_server"))
+    # 4. honest wording: no unverified permanence claim in the worker path
+    src = inspect.getsource(br_engine.account_loop_guest)
+    check("no unverified 'permanently banned' claim",
+          "permanently banned" not in src)
+    check("verdict wording is evidence-bound",
+          "banned (server verdict)" in src)
+
+
 def t_mark_flags_pool():
     with tempfile.TemporaryDirectory() as td:
         path = os.path.join(td, "accounts.json")
@@ -165,6 +217,7 @@ if __name__ == "__main__":
     t_swap_respects_taken_and_banned()
     t_signatures()
     t_force_fresh_skips_cache()
+    t_server_ban_time()
     print(f"\nRESULT: {PASS}/{PASS + FAIL} checks passed"
           + ("   ✅ ALL GREEN" if FAIL == 0 else f"   ❌ {FAIL} FAILED"))
     sys.exit(1 if FAIL else 0)

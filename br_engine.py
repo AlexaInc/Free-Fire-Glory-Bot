@@ -1151,6 +1151,71 @@ def cache_set(uid, data):
     if DEBUG_TEAM_PACKETS:
         print_success(f'[CACHE] Saved UID {uid}')
 
+def _parse_server_ban_time(raw):
+    """Extract the SERVER-reported ban time from a MajorLogin ban body.
+
+    Ban bodies carry field13 = {1:?,3:<epoch_seconds>,4:'Protection Bypass'}
+    (+ field15={1:1}). Verified against a raw capture on 2026-12-14 (report
+    §27): uid8563154148's body field13.3=1797172448 =2026-12-13T14:34:08Z —
+    the actual ban time, delivered only at the NEXT fresh MajorLogin (the
+    detection moment). This is what separates ban time from detection time:
+    `banned_at` stays the local detection clock; `banned_at_server` is this
+    value. Returns an ISO-8601 UTC string, or None when the body carries no
+    parseable server time (never guesses).
+    """
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        return None
+    b = bytes(raw)
+
+    def _unwrap(v):
+        if isinstance(v, dict) and 'data' in v:
+            return v.get('data')
+        return v
+
+    def _ok(t):
+        return (isinstance(t, (int, float)) and not isinstance(t, bool)
+                and 1577836800 <= t < 1893456000)
+
+    def _reason(v):
+        if isinstance(v, (bytes, bytearray)):
+            try:
+                v = bytes(v).decode('utf-8', 'ignore')
+            except Exception:
+                return ''
+        return str(v or '')
+
+    def _iso(t):
+        return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(t)))
+
+    try:
+        for off in range(0, min(len(b), 160)):
+            try:
+                c = decode_protobuf_dict_safe(b[off:])
+            except Exception:
+                continue
+            if not c:
+                continue
+            # path A: the decode IS field13's content {'3': epoch, '4': reason}
+            t = _unwrap(c.get('3', c.get(3)))
+            if _ok(t) and 'protection bypass' in _reason(
+                    _unwrap(c.get('4', c.get(4)))).lower():
+                return _iso(t)
+            # path B: {'13': <bytes submessage>} -> decode the submessage
+            v = _unwrap(c.get('13', c.get(13)))
+            if isinstance(v, (bytes, bytearray)):
+                try:
+                    n = decode_protobuf_dict_safe(bytes(v)) or {}
+                except Exception:
+                    n = {}
+                t = _unwrap(n.get('3', n.get(3)))
+                if _ok(t) and 'protection bypass' in _reason(
+                        _unwrap(n.get('4', n.get(4)))).lower():
+                    return _iso(t)
+        return None
+    except Exception:
+        return None
+
+
 def mark_account_banned(uid, raw=b'', where=''):
     """Quarantine an account Garena reported as banned (oauth/majorlogin).
 
@@ -1160,11 +1225,19 @@ def mark_account_banned(uid, raw=b'', where=''):
     401 equip storms and feeds abuse signals). Best-effort reason extraction
     from the raw response (MajorLogin ban bodies carry the literal string
     field 'Protection Bypass').
+
+    Time semantics (report §27): `banned_at` = LOCAL detection time (when
+    THIS process saw the verdict); `banned_at_server` = the server-reported
+    ban time parsed from field13.3 when present — the actual ban moment,
+    which can be hours/detection-cycles earlier than `banned_at`.
     """
     uid = str(uid)
     meta = {'banned': True,
             'banned_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
             'ban_source': str(where or 'login')}
+    srv_bt = _parse_server_ban_time(raw)
+    if srv_bt:
+        meta['banned_at_server'] = srv_bt
     try:
         if isinstance(raw, (bytes, bytearray)):
             text = bytes(raw).decode('utf-8', 'ignore').lower()
@@ -6556,7 +6629,9 @@ async def account_loop_guest(uid, password, region_override=None, clan_override=
                 pass
             ad = await process_account_uid_pass(uid, password, region_hint=region_override)
             if ad == 'BANNED':
-                print_error(f'[BANNED] Account {uid} permanently banned — stopping worker')
+                # "permanently" was an unverified claim (period semantics
+                # unknown — report §27); report only what the server said.
+                print_error(f'[BANNED] Account {uid} banned (server verdict) — stopping worker')
                 try:
                     bot_state.update_status(str(uid), 'ERROR')
                 except Exception:
