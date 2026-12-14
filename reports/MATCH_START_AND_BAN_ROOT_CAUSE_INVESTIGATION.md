@@ -827,3 +827,190 @@ not entertained.
 - D8 (anti-cheat detection cause) remains unverifiable (§23).
 
 No bypass, spoofing, or new registrations were attempted.
+
+
+---
+
+## §26 Historical ban-behavior investigation at commit `809aeb3` (2026-12-13/14, evidence review)
+
+Scope: the user's corrected observation — *at commit
+`809aeb351fd05cb3b90471b8835021b7b0b3bbb6` (Dec 12 11:15:59, cmd0x65 match-auth
+datagram) a fresh MajorLogin did NOT ban immediately; bans appeared only after
+~20 min–1 h of continuous online time (observed correlation, not assumed
+causal), and also after ~5 min even when the account did not stay online, with
+that second ban "not in major login".* Method: full code read of the tree at
+`809aeb3` (login/register/session lifecycle, timers, background tasks), mining
+of every surviving log (Dec 11 `hazu_run/hold2/final` + `hazu_cs1..29`, Dec 12
+`cs29/cs30`, Dec 13 `hazu_cs_val1..7` + `reports/*.log`), the pre-wipe
+`state_pre_wipe_2026-12-13/accounts.json` (342 records, 10 with ban metadata),
+and the report's own §9/§14 excerpts. **No registrations, no login
+experiments, no session/timing manipulation were performed.**
+
+### 26.1 Login/register/session lifecycle at `809aeb3` (from code)
+
+Registration (`guest_generator.create_one`): version config → guest register →
+`major_register` (nickname) → **MajorLogin loop ×3** (10 ms apart, until the
+response carries field 8) → if no `server_url`: `choose_region` + **MajorLogin
+×3 more** → if JWT region claims mismatch: `choose_region` + **MajorLogin ×2
+more** (worst case 8 MajorLogin calls inside one registration attempt).
+**No NLE/EventLogger call exists anywhere in `guest_generator` at this rev**
+(the pre-login guard `d2ff814` arrives Dec 12 18:15, after `809aeb3`).
+
+Re-login/session (`br_engine.process_account_uid_pass`): token cache
+(`TOKEN_CACHE_TTL = 21600` = 6 h; cached-token logins make **no** server
+verdict) → fresh MajorLogin only when cache is missing/expired/invalidated
+(`instant_drops >= 3` within 4 s → `cache_invalidate` → fresh login) → on
+success: register `_LIVE_SESSIONS` + **immediate `network_log_event`
+(force=True)** → start tasks:
+
+| Task | Cadence at `809aeb3` | Endpoint / bytes | Status at that rev |
+|---|---|---|---|
+| `ping_worker` (HTTP) | every **20 s** (±3 s, first +5–7 s) | `loginbp…/Ping`, 16-B binary body, form content-type | `ReleaseVersion` could be `''` → **HTTP 503** (§22.1 cause 1; fixed `2aa2a4b`) |
+| `network_log_worker` (data-upload) | immediate + every **120 s** (60 s min-interval) | `{region}network/NetworkLogEvent` + `{server_url}` fallback | body = `AES-CBC(protobuf({1:1,2:b'{}'}))` → **HTTP 400** on the dedicated host, **404** on cluster (§22.1 cause 2; fixed `2aa2a4b`) |
+| `exp_refresher` | every **30 s** | `{server_url}/GetLoginData` (encrypted payload + Bearer) | works (200) — but a **login-family endpoint at 2 req/min while online**; official cadence unverified |
+| gateway keep-alive | every **≈3 s** | `0219`/`0214`/`0215` bytes on the session TCP | official cadence unverified |
+| team heartbeat (forming only) | every **0.8 s** | `team_fresh` op72 | official cadence unverified |
+| `informational()` TCP channel | on connect, ≤3 reconnects | — | — |
+| match path | per match start | **cmd0x65** datagram (zero AES key/IV) before HELLO — the `809aeb3` commit itself | REF-derived; matches ran with it (match #1, Dec 13) |
+
+There is **no5-min or20–60-min timer anywhere** in the `809aeb3` tree (only
+DNS cache300 s, token TTL 6 h). Detection of a ban requires a *fresh*
+MajorLogin; the practical fresh-login opportunities are: cold boot after >6 h,
+cache invalidation after 3 instant drops, forced-fresh flags, and
+registration.
+
+### 26.2 Every recorded ban detection (detection ≠ imposition)
+
+| Account(s) | Created | `banned_at` (in pre-wipe file) | Detection event & source |
+|---|---|---|---|
+| 8554494183 | 12-11 11:38 | 12-12 01:11:35 | fresh MajorLogin, log since rotated (§9) |
+| squad4 (8554281632/422489/422905/4449011) | 12-11 10:42–11:25 | 12-12 **10:53:13** (×4 same second) | **first *surviving* record is `hazu_cs30.log` L24–31: `[07:07:36]` QUARANTINE + BANNED ×4 via majorlogin at cold boot** — i.e. the same accounts were already detected banned **3 h 46 m earlier** than `banned_at` says → **`banned_at` is overwritten by later detections and is not even a reliable *first*-detection time, let alone imposition time** |
+| 8558962410 (NA) | 12-12 13:44:55 | 12-12 16:10:44 | forced-fresh login test; "playing 2 min earlier" (§9) — its creation MajorLogin at 13:44 **succeeded** (account created, tokens issued) |
+| 8554940354/521119/5463415/5540201 | 12-11 13:35–15:42 | 12-13 14:11:42–50 | `phase3_squad_validation.log`: `SESSION …: BANNED at login` ×4 (fresh login at validation) |
+
+All ten: `ban_source=majorlogin`, `ban_reason=protection bypass`. **Every
+observed detection coincided with a fresh MajorLogin at process cold-start,
+validation, or a forced-fresh test — never with an in-session event**, and
+`banned_at` timestamps are detection times that get overwritten. No detection
+in any file occurs at a20–60-min or5-min threshold.
+
+### 26.3 Verdict on each observation
+
+1. **"At `809aeb3` a fresh MajorLogin does not ban immediately" — SUPPORTED
+   by the records we have.** Every account whose *original* fresh MajorLogin is
+   recorded completed it successfully (squad4 + 8554494183 on Dec 11;
+   NA 8558962410 at 12-12 13:44:55) and operated afterwards; the first ban
+   *verdict* only appears at a later fresh login (01:11 / 07:07 / 10:53 /
+   16:10). Caveat: verdict-at-next-login proves the ban was **not yet visible
+   at the earlier login**, not exactly when it was imposed.
+2. **"Ban only after ~20 min–1 h of continuous online" — NOT VERIFIABLE from
+   archived evidence.** No imposition timestamps exist anywhere (see26.2);
+   the entire `809aeb3` operating window (Dec 12 07:07 → Dec 13 13:30) has
+   **no process logs at all** (log gap), so any20–60-min event the user saw
+   left no file trace; and our own detections all sit at cold starts hours
+   apart, none at a continuous-online threshold. Neither confirmable nor
+   refutable.
+3. **"Ban after ~5 min even without staying online" — NO archived evidence
+   either way.** No5-min-interval sampling of ban state ever ran; nothing in
+   the files records a ban arising5 minutes after any event.
+4. **"Not in major login" — contradicted by *our* records, unproven either
+   way overall.** All ten recorded detections are `via majorlogin`. The only
+   non-MajorLogin channel ever used is the Garena support `check_banned` API,
+   first used Dec 13 20:26 (results not archived per-timestamp), i.e. **after**
+   the `809aeb3` era. If the user observed a ban via the support page /
+   in-game during the `809aeb3` era, no file of ours captured it.
+5. **Observation-bias alternative (hypothesis, clearly labeled):** our own
+   mechanics show a ban imposed mid-session would not visibly kick the TCP
+   session, and cached-token logins (6 h TTL) show no verdict — so an account
+   can be *already banned* for a long time while the panel still says online
+   and while logins "succeed". Under that reading, "the ban appears after
+   20–60 min online" could be "the ban was noticed after 20–60 min online".
+   This is an inference, not evidence; it cannot be tested without interval
+   sampling (26.6).
+
+### 26.4 Genuine implementation errors found at `809aeb3` (code-verified)
+
+| # | Bug at `809aeb3` | Exposure while online | Fixed by |
+|---|---|---|---|
+| B1 | `send_ping` could send `ReleaseVersion: ''` → edge **503** | **every20 s** (≈15 at5 min,60–180 at20–60 min) | `2aa2a4b` (Dec 13) — never-empty fallback → live-proven 200 |
+| B2 | NLE/data-upload body = AES+protobuf+numeric event_type → **400**; cluster fallback **404**; posted immediately after login and every120 s | ≈0.5/min (plus the login-time burst) | `2aa2a4b` (JSON schema, config hosts, never-empty RV) → live-proven 200 |
+| B3 | **No pre-login telemetry at all** in registration:1–8 bare MajorLogins back-to-back (0.01 s apart) with zero NLE — the official client never does a bare MajorLogin (guard rationale, §23 D9) | per registration | `d2ff814` (br_engine, Dec 12 18:15) + `e827ad9` (registration path, Dec 13) |
+| B4 | `GetLoginData` every **30 s** (login-family endpoint) | 2/min,40–120 at20–60 min | **still present at HEAD** — official cadence unverified → report-only unknown |
+| B5 | `team_fresh` every **0.8 s** during formation; gateway keep-alive every **≈3 s** | high-rate while forming/online | **still present at HEAD** — official cadence unverified → report-only unknown |
+| B6 | cmd0x65 with all-zero AES key/IV before HELLO (the commit under investigation) | per match start | REF-derived parity; no evidence of malformation; matches ran with it |
+
+**Timing shape:** B1+B2 produce a *rising count of rejected requests only
+while online* whose counts at5 min and20–60 min match the user's windows — a
+plausible accumulation mechanism. **But causality is refuted as sufficient:**
+the Dec 13 cohorts (BD-fresh8, NA8) were registered and operated with the
+*fully fixed* channel (guard NLE 200, JSON body200, ping200 — live-proven in
+§22.4) and were still banned. Malformed telemetry is therefore **not** the ban
+root cause; B1–B3 are real bugs (already fixed) that cannot alone explain the
+behavior difference.
+
+**Why historical vs current *looks* different (honest):** the fixes removed
+the malformations, yet bans continued — so the perceived "delayed then /
+instant now" difference is **not explained by any code change we can point
+to**. The remaining candidate explanations are (a) detection-visibility:
+nowadays fresh MajorLogins happen at registration/validation (seconds apart
+from creation), whereas in the `809aeb3` era fresh logins were rare (6 h TTL)
+so verdicts surfaced hours late; (b) server-side enforcement drift; (c) the
+unverified semantics of the ban-record `ts` used for the "9–40 s after
+MajorLogin" line in §23.4.1 (its probe output was never persisted to a file,
+and for at least one account the `ts` precedes our own persist timestamp —
+so that figure is **unverified and should be treated as unknown**).
+
+### 26.5 Continuous-online vs disconnected comparison — attempted, impossible
+
+- Dec 11 sessions were **churn-heavy**: search-timeout refresh cycles every
+  ~6.5 min (session end → immediate re-login, cached token within 6 h), plus
+  ~30 process restarts across the day; some runs (e.g. `hazu_cs15`,
+  `hazu_cs27`) held long continuous spans.
+- Ban outcomes exist for **only10 accounts** (26.2) plus the Dec 13 tested24
+  (all banned per the Dec 13 20:26–20:50 checker pass). The other ~318 pre-wipe
+  accounts were **never re-tested server-side** (local `banned` flags only get
+  set by a fresh-MajorLogin quarantine).
+- With no outcome variation (no known-unbanned control group), no per-account
+  online-duration table for Dec 12 (log gap), and detection times that are
+  TTL/boot-driven rather than duration-driven, **the comparison cannot be
+  computed from existing data** — and regenerating it would require new login
+  experiments, which are prohibited.
+
+### 26.6 Exact evidence that is missing
+
+1. **Any process log covering Dec 12 07:07 → Dec 13 13:30** — the entire
+   `809aeb3` operating window; the user's20–60-min /5-min events, if they
+   happened to our accounts, occurred here with no archived trace.
+2. **Any ban-*imposition* timestamp.** `banned_at` = detection time and is
+   overwritten (proven: squad4 detected07:07:36 but `banned_at` =10:53:13).
+   Imposition time is structurally unobservable with the current design.
+3. **Any non-MajorLogin ban-detection record from the `809aeb3` era**
+   (support `check_banned` history) — first use was Dec 13 20:26, results not
+   archived with timestamps; the checker now returns 403/`Invalid request`
+   and hammering it is prohibited.
+4. **Interval sampling (e.g. every5 min) of ban state for an online and an
+   offline account** — never run; cannot be run now without new logins.
+5. **The raw source of the "9–40 s after MajorLogin" figure (§23.4.1)** —
+   chat-side probe output, never written to a file; its `ts` field semantics
+   are unverified.
+
+### 26.7 Conclusion
+
+- The user's core correction is **supported**: at `809aeb3` a fresh MajorLogin
+  did not return an instant ban in any recorded case; first verdicts appeared
+  only at later forced/cold-start logins.
+- The specific timing claims (20–60 min continuous online;5 min without
+  staying online; non-MajorLogin detection) are **neither supported nor
+  refuted — there is zero archived evidence for them**, for the five reasons
+  in26.6. They remain open observations, not established facts.
+- Genuine `809aeb3`-era bugs exist (B1–B3: ping503, NLE400, bare triple-
+  MajorLogin registration with no telemetry) with while-online accumulation
+  rates that *match* the observed windows — but the Dec 13 fixed-channel bans
+  prove malformation is not sufficient, so **no genuine bug is established as
+  the ban cause**; B4/B5 remain unverified-cadence unknowns.
+- The historical-vs-current behavior difference is **not explained by any
+  identified code change**; the leading candidate is detection-visibility
+  (6 h token TTL + rare fresh logins then vs fresh logins at every
+  registration/validation now), which is consistent with26.2 but not proven.
+- No new registrations or login experiments were made; push remains gated on
+  user review.
