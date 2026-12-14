@@ -939,6 +939,25 @@ in any file occurs at a20–60-min or5-min threshold.
 | B5 | `team_fresh` every **0.8 s** during formation; gateway keep-alive every **≈3 s** | high-rate while forming/online | **still present at HEAD** — official cadence unverified → report-only unknown |
 | B6 | cmd0x65 with all-zero AES key/IV before HELLO (the commit under investigation) | per match start | REF-derived parity; no evidence of malformation; matches ran with it |
 
+#### 26.4.1 B5a reference-deviation finding (pre-push review, 2026-12-14, documentation only)
+
+- Our `team_fresh` heartbeat interval is **0.8 seconds**
+  (`TEAM_HEARTBEAT_INTERVAL = 0.8`, br_engine — fires the op72
+  `{1:72,2:{1:account_id}}` `team_fresh` packet while the squad is forming).
+- The reference implementation uses **2.0 seconds**
+  (`FFGuildGloryBot-ref/ariyan_br_engine.py:332`
+  `TEAM_HEARTBEAT_INTERVAL = 2.0`, with an identical `heartbeat_loop`
+  structure and the identical `team_fresh` packet).
+- This is a **confirmed reference deviation**: same packet, same loop,
+  different cadence — ours fires 2.5× more often than the reference.
+- **Official-client cadence remains UNKNOWN** — no IL2CPP timer constant,
+  no official-client pcap of the formation phase, and no other authoritative
+  source establishes the real client's `team_fresh` cadence; ref parity is
+  not official verification.
+- **The implementation timing is deliberately unchanged** (0.8 s kept): no
+  speculative timing change was made or is proposed here; any cadence change
+  would need authoritative evidence or explicit direction.
+
 **Timing shape:** B1+B2 produce a *rising count of rejected requests only
 while online* whose counts at5 min and20–60 min match the user's windows — a
 plausible accumulation mechanism. **But causality is refuted as sufficient:**
