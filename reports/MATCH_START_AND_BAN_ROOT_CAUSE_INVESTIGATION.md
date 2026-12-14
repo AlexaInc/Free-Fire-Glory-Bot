@@ -1033,3 +1033,140 @@ so that figure is **unverified and should be treated as unknown**).
   registration/validation now), which is consistent with26.2 but not proven.
 - No new registrations or login experiments were made; push remains gated on
   user review.
+
+
+---
+
+## §27 Live validation2026-12-14: raw ban capture, fleet sweep, CS/BR real runs
+
+All actions were authorized: the single-shot probe (one already-banned
+account, raw response saved) and the two squad runs were explicitly approved.
+No new accounts, no repeated login experiments, no session manipulation, no
+evasion. Evidence files live OUTSIDE the repo (never committed):
+`/home/user/ban_probe_raw_8563154148_20261214_065107.txt`,
+`/home/user/ban_sweep_20261214.json`,
+`/home/user/ban_sweep_extra_20261214.json`.
+
+###27.1 Reviewed commits pushed
+
+`561d7d1..7e5408f` pushed to `origin/main` (fresh scoped token, no
+force-push). Remote HEAD verified = `7e5408fbba2cbb6bba4233246a1279864520b78a`;
+working tree clean;0 commits ahead after push.
+
+###27.2 Raw ban response captured (approved single-shot probe, uid8563154148)
+
+Chain, guard-honoring (NLE before any MajorLogin):
+1. **S1 oauth grant → HTTP200, no ban markers.** The Garena oauth token
+   grant does NOT report this ban — the account's oauth side is clean.
+2. **NLE pre-login guard → HTTP200** on `bdnetwork.ggblueshark.com`
+   `/NetworkLogEvent` + `/LogEvent` (fixed channel, live re-proof).
+3. **S2 MajorLogin → HTTP200, body =97 bytes**, contains the literal string
+   `Protection Bypass`. Verdict: BANNED.
+
+Decoded body (file-verified): `field13 = {1:1,3:1797172448,
+4:'Protection Bypass'}`, `field15 = {1:1}` (plus an opaque leading blob).
+
+- **field13.3 =1797172448 = 2026-12-13T14:34:08Z = the SERVER-reported ban
+  time (actual ban moment).**
+- Detection (this probe) = 2026-12-14T06:51:07Z → **detection lag ≈16 h17 m**
+  for the same account.
+- **This resolves the semantics of the "field13 ts" figures** cited earlier
+  (e.g. "8563154148 →14:34:08"): they are server ban times, not detection
+  times. The §23.4.1 "9–40 s after MajorLogin" figure = field13.3 minus the
+  registration login time — its derivation was chat-side, but its *meaning*
+  is now file-verified. Detection time and ban time are separable, and the
+  code now records both (§27.6).
+
+###27.3 Fleet ban sweep (support `check_banned` web API — zero logins)
+
+- Current `accounts.json` (24): **24/24 `is_banned=1`, `period=1`**
+  (2026-12-14T06:57:21Z).
+- Extra candidates from token cache + team rosters (12 game uids, incl. the
+  fresh4 and squad4): **12/12 `is_banned=1`, `period=1`** (06:59:12Z).
+- **Total:36/36 known accounts banned. No usable test account exists.**
+- `period=1` semantics remain unverified (1-day temp vs permanent flag);
+  if it means1 day, the oldest Dec-1314:34 bans would become re-checkable
+  after ≈2026-12-14T14:34Z — **not claimed, only a re-check window.**
+
+###27.4 Real matchmaking attempts (current implementation, both modes)
+
+| Run | Squad | Timeline (UTC) | Result |
+|---|---|---|---|
+| **CS_RANKED (NA)** | `group_csna2` fresh4 |07:01:57 login →07:02:00 NLE **HTTP200×8** →07:02:00 **QUARANTINE×4 + BANNED×4** (3 s) → workers stopped | **Blocked at login** — never reached squad form or matchmaking |
+| **BR_RANKED (BD)** | `group_hz1`4 |07:02:42 login →07:02:45 NLE **HTTP200×8** →07:02:46 **QUARANTINE×4 + BANNED×4** (4 s) → workers stopped | **Blocked at login** — never reached matchmaking |
+
+**Root cause of the test failure: server-side `Protection Bypass` bans on
+every available account — not an application defect.** In both runs the fixed
+telemetry channel returned HTTP200 immediately before the ban verdict; the
+guard/quarantine behaved as designed (no bypass attempted, no code change can
+legitimately alter a server verdict). Exact server responses: §27.2 (raw
+file) and the run logs above.
+
+###27.5 Ban-investigation status (evidence-based, nothing claimed fixed)
+
+- **The current implementation IS still associated with `Protection Bypass`
+  bans** (Dec-13 cohorts banned with the fully fixed channel; today's runs
+  return the same verdict). The ban issue is **NOT claimed fixed**.
+- **Server ban time for the Dec-13 cohorts = registration + seconds**
+  (field13.3:8563154148 →14:34:08 vs registration≈14:33–14:34; prior
+  extractions:8563600838 →16:27:55 vs persist16:28:21; NA →16:36:02/06 vs
+  persist16:35:54). In the CURRENT era the server verdict lands within
+  seconds of the registration MajorLogin — no20–60-min online requirement is
+  visible in this data.
+- **H1 (20–60 min continuous online → ban, `809aeb3` era), H2 (~5 min
+  without staying online), H3 (ban "not in major login") all remain
+  UNRESOLVED** — the `809aeb3`-era window still has no logs and no saved
+  responses; today's instrument (field13.3 + checker sweep) cannot
+  retroactively fill it. H1 is neither dismissed nor claimed.
+- Detection channels observed today: **oauth grant = clean; MajorLogin body
+  = reports the ban; support `check_banned` = reports the ban.** For this
+  account the ban was NOT visible outside MajorLogin (H3 not corroborated
+  here, not refuted generally).
+- Ban *cause* (what feeds the protection verdict) remains server-side
+  unknown (D8 / §23.4.5 unchanged). No application defect has been proven to
+  cause bans; none is claimed.
+
+###27.6 Defects fixed this session (smallest legitimate fixes + regression test)
+
+1. **Detection-vs-ban-time ambiguity (real defect):** `mark_account_banned`
+   recorded only the local detection clock. Now `_parse_server_ban_time()`
+   extracts `field13.3` from the raw ban body and records
+   **`banned_at_server`** alongside `banned_at` — ban time and detection
+   time are distinct fields going forward. Regression-tested against the
+   REAL captured body (expects `2026-12-13T14:34:08Z`) plus negative cases.
+2. **Unverified permanence claim (honesty defect):** the worker log asserted
+   "permanently banned" though `period` semantics are unknown — reworded to
+   "banned (server verdict)".
+- Full suite after fixes: **27/27 files green** (`test_ban_quarantine`
+ 28/28 checks).
+
+###27.7 Results table (test type labeled; untested items never marked PASS)
+
+| Item | Status | Test type | Evidence / blocker |
+|---|---|---|---|
+| Push of5 reviewed commits | **DONE** | real (git) | remote HEAD `7e5408f`, clean tree |
+| Ban response structure (server report point) | **CAPTURED** | real (live server) | raw file; field13.3 = server ban time |
+| Detection vs ban time separation | **FIXED + tested** | real capture + regression test | §27.6; suite27/27 |
+| Fleet ban status (36 accounts) | **ALL BANNED** | real (support API, no logins) | two sweep files,06:57–06:59Z |
+| CS squad form / matchmaking | **BLOCKED at login** | real run | §27.4 CS row; server-side bans |
+| BR matchmaking entry | **BLOCKED at login** | real run | §27.4 BR row; server-side bans |
+| Match start /4-player spawn (BR & CS) | **NOT TESTED** | — | blocked pre-matchmaking (bans) |
+| Round start / spawn locations / next-round transition (CS) | **NOT TESTED** | — | blocked pre-matchmaking (bans) |
+| Homer active-skill after initial spawn (CS) | **NOT TESTED** | — | blocked pre-matchmaking (bans) |
+| In-match control / movement / state recovery (BR & CS) | **NOT TESTED** | — | blocked pre-matchmaking (bans) |
+| BR regression of `561d7d1` in a live match | **NOT RE-TESTED today** | prior: live×2 (Dec13) | blocked today (bans); prior live proof stands |
+| Ban cause (protection verdict input) | **UNKNOWN** | — | server-side; D8; not claimed fixed |
+| H1 / H2 / H3 | **UNRESOLVED** | — | §26.6 evidence gaps unchanged |
+| NLE/ping channel health | **HTTP200 live** | real (both runs + probe) |16 NLE POSTs + probe NLE, all200 |
+
+###27.8 Blockers and safe next window
+
+- **Hard blocker:** all36 known accounts are server-banned; matchmaking,
+  spawning, round transitions, Homer skill, and in-match control cannot be
+  tested until at least one account is usable. Bypassing enforcement is
+  prohibited and was not attempted.
+- Re-check path (no logins): the support `check_banned` sweep can be
+  repeated after ≈2026-12-14T14:34Z if `period=1` means one day — semantics
+  unverified; if `is_banned` returns0 for any account, that account becomes
+  eligible for a single authorized login and the BR/CS test plan resumes.
+- New registrations remain prohibited by standing order.
