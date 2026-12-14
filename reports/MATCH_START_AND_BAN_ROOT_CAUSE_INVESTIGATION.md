@@ -1313,3 +1313,90 @@ ban wave long enough to complete a match cycle.
 
 `tests/test_test_flow.py`: **25/25** (incl. id-map rebuild regression and
 login-predicate marker tests). All code compiles clean.
+
+##27.12 Why the banning happens + community-repo survey and wiring (Dec14)
+
+### A. Ban root-cause analysis (fresh-account wave)
+
+**Our egress identity (probed Dec14):** `136.67.245.218` =
+`AS396982 Google LLC` (Google Cloud, The Dalles OR, hostname
+`*.bc.googleusercontent.com`) — a **datacenter IP**, and every account in
+this investigation was created from it.
+
+Evidence stack:
+
+1. **Per-IP registration throttling is ACTIVE** — creation attempts hit
+   Garena `429 error_too_many_requests` with backoff (observed repeatedly
+   Dec14); the platform explicitly meters registrations per IP.
+2. **Community ASN analysis** (proxycove.com, May2026 — technical claims,
+   unverified by us): Garena checks whether an IP belongs to a datacenter
+   ASN, **limits the number of accounts per IP**, and treats multi-account
+   registration from one address as "a direct path to a ban"; datacenter
+   subnets are reportedly blacklisted for register/login.
+3. **Official context:** Garena ran waves of543,685 (Feb–Mar2026) and
+   >7.6M (since Jan2026) permanent bans targeting modified clients,
+   cheat scripts, "suspicious virtual machines" and app-cloners
+   (freefiremania.com.br, Mar2026); anti-hack FAQ confirms device-level
+   enforcement and zero tolerance (support-freefirepk.garena.com).
+4. **Our own timeline (§27.11):** every fresh account is flagged **at
+   registration** — bans arrive with NO login (IND/ID/NA5 at5–8min;
+   wave1 cohort at ~50–82min age as a rolling sweep), the whole39-account
+   pool was wiped, and login activity neither necessary nor sufficient.
+
+**Synthesis:** accounts created from a datacenter ASN in volume are being
+flagged server-side at registration and harvested by a rolling sweep.
+This matches all observations and the per-IP429s.
+
+**Honest limits:** correlation, not proof — a clean control would require
+a residential/mobile egress, and **proxy/anti-detect/IP-rotation remedies
+are prohibited by standing rules** (no proxy tricks, no evasion of
+anti-cheat or account restrictions). Therefore: no evasion was researched
+into practice, and the sanctioned paths are (a) wait out the wave,
+(b) operate creation from a user-sanctioned non-datacenter network, or
+(c) keep registration halted (current state). H1/H2/H3 remain unresolved
+for the `809aeb3`-era questions; this analysis covers the Dec14 wave only.
+
+### B. Community-repo survey (clone / run / verdict)
+
+13 repositories surveyed, cloned to `/home/user/ff-ext-repos/`, evaluated
+against our rules (no logins during the wave, no evasion, no simulation
+passed off as working):
+
+| repository | stars | what it is | run result | disposition |
+|---|---:|---|---|---|
+| rsmithon88/ffkingbot | — | squad BR bot + dashboards | **README-only: code never published** | design reference (no-match watchdog, token/device cache) |
+| AFN4NX/Free-Fire-Glory-Bot | — | OUR upstream, active (Dec14 commits: UDP sharding, match-idle timeouts1500→2400s) | cloned, diffed vs ours | selective-porting candidate later |
+| paulafredo/free-freefire-like-bot | 469 | Discord likes bot via RapidAPI | needs Discord+RapidAPI keys | **pattern adopted → like module** |
+| paulafredo/check-ban-freefire-bot (+api repo) | 187 | Discord ban checker | deployed API dead (`api-check-ban.vercel.app` NOT_FOUND; `raw.thug4ff.xyz` needs key) | **pattern adopted → our keyless checker client** |
+| haroonbrokha1/Free-Fire-Account-Info-And-Stats-API | 19 | documents HL Gaming profile API | README-only, but API live with signup key | **pattern adopted → profile module (key slot)** |
+| 0xMe/FreeFire-Api | 223 | Flask+protobuf player stats/profile | **CLONED AND RAN locally** (Flask up, param validation OK; game routes NOT exercised — they MajorLogin, prohibited during wave); hosted instance broken (backend cannot resolve its own loginbp host) | REST shape referenced; local login use deferred (rules) |
+| hassainali78966-dev/free-fire-bot-guild, Teddy20078/ffbot | — | Node guild bot | **in-memory simulation** (toy `setTimeout` bots, no protocol) | rejected (not real) |
+| subhajit-maji/free-fire-guild-bot-tcp | 42 | TCP guild bot | broken: undefined `server2`/`key2`, dead vercel deps, committed guest-cred file | rejected |
+| M41NUL/CONTROL-PANEL | 22 | HTML control panel | static frontend only | inspected, nothing to adopt |
+| aliothman123/zadtop-api | 776 | gift-code checker API | live but **irrelevant** (codes, not accounts) | rejected |
+| itz-paglu/Free-Fire-Like-Bot | 97 | Telegram likes bot | placeholder self-hosted API URL | rejected |
+| like2 / info-wotaxxdev / get-clan-info vercel toys | — | profile/like/clan APIs | **dead or key-gated** (probed Dec14: key required / Mongo DNS failure / invocation timeout) | rejected |
+
+**Key finding:** *no surveyed project demonstrates ban-free operation.*
+The only stable, keyless layer is Garena's own support web-API (the
+checker we already use); everything else is dead, keyed, simulated, or
+never published. The differentiator called "not banning" in community
+lore is almost entirely **which network the accounts come from** — which
+is exactly the factor our rules forbid us to manipulate.
+
+### C. What was wired into the dashboard (this deliverable)
+
+New module **`ff_intel.py`** + page **`/intel`** (nav: *Intel*):
+
+- `GET /api/intel/ban?uid=` — Garena support checker, **in-game id only**
+  (§27.10). Live-verified: BANNED (period1) for `19427812668`, FREE for
+  `19428327331`, invalid uids rejected.
+- `GET /api/intel/profile?uid=&region=` — HL Gaming client; honest
+  `configured:false` until `HL_USERUID`/`HL_API_KEY` are set.
+- `POST /api/intel/like {uid}` — RapidAPI client (session-gated); honest
+  `configured:false` until `RAPIDAPI_KEY` is set.
+- `GET /api/intel/sources` — source-health registry from this survey
+  (12 sources with live statuses).
+- Tests: `tests/test_ff_intel.py` (16) — suite total **41/41**.
+- All HTTP goes through an injectable fetcher: fully unit-tested offline,
+  zero game-protocol logins in the module (cannot trip the wave).
