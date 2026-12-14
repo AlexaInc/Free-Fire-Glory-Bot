@@ -1200,3 +1200,116 @@ re-ban is systemic at the login path, so a BR attempt would risk re-banning
 4 further BD accounts for duplicate information. Flow code paths for BR are
 identical machinery (mode switch) and unit-tested; live BR remains BLOCKED
 by the same server-side protection, not by any application defect.
+
+### §27.10 CORRECTION (2026-12-14): the support checker answers for the IN-GAME id — §27.9's "divergence" was a wrong-id artifact
+
+**User correction, verified by A/B test (same account, same minute, web API
+only):**
+
+| account (login uid → in-game id) | checker via LOGIN uid | checker via IN-GAME id |
+|---|---|---|
+| …154148 → …330824 | `is_banned=0` | **`is_banned=1, period=1`** |
+| …154413 → …331890 | `is_banned=0` | **`is_banned=1, period=1`** |
+| …154728 → …332815 | `T_P_WRONG_ACCOUNT` | **`is_banned=1, period=1`** |
+| …155093 → …333659 | `is_banned=0` | **`is_banned=1, period=1`** |
+| …155535 → …334751 | `is_banned=0` | **`is_banned=1, period=1`** |
+| …155875 → …335593 | `T_P_WRONG_ACCOUNT` | **`is_banned=1, period=1`** |
+
+**Consequences:**
+
+1. **§27.9's "checker/login channel divergence" claim is RETRACTED** as an
+   artifact of querying the checker with login uids. With the correct
+   in-game id the checker reported `is_banned=1` consistently with the
+   MajorLogin `Protection Bypass` verdicts — no divergence was demonstrated.
+   The §27.9 timeline entries that used login-uid checker results (preflight
+   FREE ×4, post-failure FREE ×4) are **invalid as ban evidence**; the
+   MajorLogin verdict rows stand (they are login-path facts).
+2. **All previously swept "FREE" results obtained via login uids are
+   invalid.** The valid re-checks (in-game id) show the existing accounts
+   **banned** (6/6 sampled; the12 historical game-id checks were also
+   `is_banned=1`).
+3. **Every ban check going forward must resolve `account_id` (in-game id)
+   first** — implemented in `test_flow.resolve_check_id` /
+   `_query_ids` (query id recorded in each history snapshot) with unit
+   tests. The checker's `T_P_WRONG_ACCOUNT` on login uids is now explained:
+   wrong id type, not account state.
+4. The login-path verdicts (08:33:36 `Protection Bypass` ×4) remain real
+   and were CORRECTLY preceded by in-game-id bans the flow could not see —
+   the flow's gate would have halted correctly had it used in-game ids.
+
+##27.11 Fresh-account ban wave (Dec14) — all-regions creation sweep and E2E status
+
+**Directive executed:** fresh accounts created and checker-tested across all
+regions (user-ordered wave, sequential creation with Garena429 backoff).
+All ban queries use the **in-game id** per §27.10 (login-uid queries are
+invalid artifacts).
+
+### Creation + ban timeline (wave1, T0 = immediately after creation)
+
+| region | uid (last4) | game id (last6) | T0 | final (age) | verdict |
+|---|---|---|---|---|---|
+| BD | 6401 | 746305 | FREE | banned by ~80min | BANNED |
+| IND | 2151 | 755907 | FREE | banned ~8min | BANNED |
+| ID | 5814 | 763530 | FREE | ~7min | BANNED |
+| ME | 9926 | 771759 | FREE | ~80min | BANNED |
+| PK | 4805 | 780887 | FREE | ~80min | BANNED |
+| VN | 8699 | 788632 | FREE | ~80min | BANNED |
+| TH | 1808 | 796153 | FREE | ~80min | BANNED |
+| BR | 6311 | 805137 | FREE | ~80min | BANNED |
+| NA | 9501 | 812668 | FREE | ~50min | BANNED |
+| SG | — | — | — | — | NOT_CREATED (NA-lock, §24) |
+
+NA spares (same day): 9940/3463/9978/0219 — all T0 FREE, all BANNED by
+~50–70min age. Early-ban variant observed at ~5–8min (IND, ID, NA5);
+otherwise a rolling sweep bans accounts at ~50–82min age.
+
+### Whole-pool status after the wave (in-game-id checker, Dec14 ~10:30)
+
+- **Old BD pool: 0/16 FREE** (previously only4/16 had ever been checked —
+  the remaining12 are now confirmed BANNED as well).
+- **Old NA pool: 0/8 FREE** (all confirmed earlier).
+- **Wave1 + NA spares: 0/13 FREE.**
+- **Only free record in the entire pool: NA `8566951371` (…327331),
+  created10:14, FREE at last sweep (~15min age).**
+
+**Bans occur WITHOUT login** (creation-only accounts: IND/ID/NA5 banned at
+5–8min; the rest of wave1 never logged in at all and were still swept) —
+the flag is set at registration level and harvested by a rolling sweep.
+This is a new data point for H1/H2/H3: for fresh Dec14 accounts the ban
+does not require MajorLogin or any session activity. It does NOT settle
+the `809aeb3`-era claims (different population, different window).
+
+### E2E flow runs (this session, all with in-game-id gates)
+
+1. **Run1 (preflight):** honest fail — only3/4 NA free (NA5 fresh-banned
+   between creation and preflight). No login attempted. ✔ gates correct.
+2. **Run2 (preflight):** honest fail — `T_P_WRONG_ACCOUNT` on an account
+   created after the runner's first run: `_query_ids` cached the id map
+   once per runner instance and fell back to the login uid for later
+   accounts. **Fixed:** map rebuilt from the pool on every call
+   (regression test added).
+3. **Run3 (launch):** preflight passed (4/4 FREE, query_ids correct),
+   squad launched, but `launch_login` timed out with `statuses=?` for all
+   four — **two real bugs found:** (a) `update_status` is a no-op for
+   accounts never registered in `bot_state` (flow-created squads bypass
+   the panel's account-add path), so status writes vanished; (b) the login
+   predicate only read statuses, while the worker sets no status between
+   `CONNECTING` and `IN_TEAM`. **Fixed:** `_restart_team_accounts` now
+   registers missing accounts before spawn; login predicate also accepts
+   each member's `[LOGIN] Guest <uid>` log marker (unit-tested).
+   Evidence from the same run: workers did log in (`[ONLINE] ×4 connected
+   (Lv.2·NA)` after the squad's >210s join-by-code stall auto-restarted),
+   so `team_up` timeout raised300→420s.
+4. **Run4 (preflight):** honest fail — 9501 (squad member) fresh-banned
+   between runs.
+
+The flow machinery itself behaved as designed in every run: in-game-id
+checker gates before each stage, exact-4 squad requirement, no login on
+shortfalls, honest failures. **The E2E full pass is blocked by the
+environment:** no account (let alone4 same-region accounts) survives the
+ban wave long enough to complete a match cycle.
+
+### Test suite
+
+`tests/test_test_flow.py`: **25/25** (incl. id-map rebuild regression and
+login-predicate marker tests). All code compiles clean.
